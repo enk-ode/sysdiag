@@ -1,0 +1,9 @@
+err() {
+	d=${3:-}
+	[ -n "$d" ] || d='{}'
+	jq -n -c --arg c "$1" --arg m "$2" --argjson d "$d" '{error: {code: $c, message: $m, detail: $d}}'
+	exit 0
+}
+need() {
+	command -v "$1" >/dev/null 2>&1 || err missing-tool "$1 missing" "{\"tool\":\"$1\",\"pkg\":\"${2:-}\"}"
+}

@@ -1,0 +1,40 @@
+#!/bin/sh
+set -eu
+. "${SYSDIAG_LIBEXEC}/common"
+need pfctl
+need tcpdump
+LOGFILE=${PFLOG:-/var/log/pflog}
+[ -r "$LOGFILE" ] || err permission "$LOGFILE not readable" "{\"path\":\"$LOGFILE\"}"
+pfctl -s info 2>/dev/null | awk '
+	/^Status:/ { print "status\t" $2; next }
+	/^State Table/ { s = "states"; next }
+	/^Counters/ { s = "counters"; next }
+	/^Limit Counters/ { s = "limits"; next }
+	/^  / && s != "" {
+		for (j = 2; j <= NF; j++) if ($j ~ /^[0-9]+$/) break
+		if (j > NF) next
+		name = $1
+		for (k = 2; k < j; k++) name = name "_" $k
+		print s "." name "\t" $j
+	}' >info.tsv
+TZ=UTC tcpdump -n -e -tttt -r "$LOGFILE" 2>/dev/null | awk -F'[ ]+' '
+	$3 == "rule" {
+		src = $9; dst = $11; sub(/:$/, "", dst); ifc = $8; sub(/:$/, "", ifc)
+		rest = ""; for (k = 12; k <= NF; k++) rest = rest (k > 12 ? " " : "") $k
+		print $1 " " substr($2, 1, 8) "\t" $4 "\t" $5 "\t" $6 "\t" ifc "\t" src "\t" dst "\t" rest
+	}' >log.tsv
+jq -n -c --arg now "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --rawfile info info.tsv --rawfile log log.tsv '
+	def addr: if test("^[0-9.]+\\.[0-9]+$") then sub("\\.[0-9]+$"; "") elif test("\\.[0-9]+$") then sub("\\.[0-9]+$"; "") else . end;
+	($now | fromdateiso8601) as $t
+	| ($info | split("\n") | map(select(length > 0) | split("\t")) | map({key: .[0], value: (.[1] | tonumber? // .)}) | from_entries) as $i
+	| ($log | split("\n") | map(select(length > 0) | split("\t")
+	    | {time: .[0], rule: (.[1] | sub("\\(.*$"; "")), action: .[2], dir: .[3], if: .[4], src: .[5], dst: .[6], proto: .[7],
+	       t: (.[0] | strptime("%Y-%m-%d %H:%M:%S") | mktime)})) as $l
+	| ($l | map(select(.action == "block" and ($t - .t) <= 900))) as $recent
+	| { status: $i.status,
+	    states: ($i | with_entries(select(.key | startswith("states.")) | .key |= sub("^states\\."; ""))),
+	    counters: ($i | with_entries(select(.key | startswith("counters.")) | .key |= sub("^counters\\."; ""))),
+	    last: ($l | .[-20:] | map(del(.t))),
+	    top: ($recent | group_by(.src | addr) | map({addr: (.[0].src | addr), count: length, if: .[0].if}) | sort_by(-.count) | .[:10]),
+	    series: { blocked_15m: ($recent | length), blocked_in_file: ($l | map(select(.action == "block")) | length),
+	              states: ($i["states.current_entries"] // 0), matches: ($i["counters.match"] // 0) } }'

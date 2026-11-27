@@ -1,0 +1,18 @@
+#!/bin/sh
+set -eu
+. "${SYSDIAG_LIBEXEC}/common"
+need iostat
+iostat -x -w 1 -c 2 2>/dev/null | awk 'h == 2 && NF == 11 && $1 !~ /^(md|pass|cd)/ { print } /^device/ { h++ }' >io.tsv
+for k in size hits misses c_max; do printf '%s\t%s\n' "$k" "$(sysctl -n kstat.zfs.misc.arcstats.$k 2>/dev/null || echo 0)"; done >arc.tsv
+jq -n -c --rawfile io io.tsv --rawfile arc arc.tsv '
+	($io | split("\n") | map(select(length > 0) | [splits(" +")] | map(select(length > 0))
+	   | {name: .[0], rs: (.[1] | tonumber), ws: (.[2] | tonumber), krs: (.[3] | tonumber), kws: (.[4] | tonumber),
+	      msr: (.[5] | tonumber), msw: (.[6] | tonumber), mso: (.[7] | tonumber), mst: (.[8] | tonumber),
+	      qlen: (.[9] | tonumber), busy: (.[10] | tonumber)})) as $d
+	| ($arc | split("\n") | map(select(length > 0) | split("\t") | {key: .[0], value: (.[1] | tonumber)}) | from_entries) as $a
+	| ($a.hits + $a.misses) as $n
+	| { devices: $d,
+	    arc: ($a + {hit_pct: (if $n > 0 then ($a.hits * 1000 / $n | round / 10) else 0 end)}),
+	    series: { busy_max: ($d | map(.busy) | max // 0), krs: ($d | map(.krs) | add // 0), kws: ($d | map(.kws) | add // 0),
+	              mst_max: ($d | map(.mst) | max // 0), arc_hit_pct: (if $n > 0 then ($a.hits * 1000 / $n | round / 10) else 0 end),
+	              arc_gb: ($a.size / 1073741824 * 10 | round / 10) } }'

@@ -1,0 +1,29 @@
+name: tpm-state
+kind: analysis
+description: TPM changes at run time against the previous run and against the expected handles (expect.persistent, expect.nv; an empty list expects nothing)
+interval: 15
+after: [tpm]
+expect:
+  persistent: []
+  nv: []
+  max_failed_tries: 0
+filter: |
+  .modules.tpm.result.data as $d
+  | ($history.tpm // [] | map(select(.status == "ok" and .result.data != null)) | last // null | .result.data) as $p
+  | def hx: ascii_downcase | sub("^0x0*"; "0x");
+  finish(
+      ([ $expect.persistent[] | hx as $h | select(($d.persistent | map(hx) | index($h)) == null) | {level: "crit", key: "persistent-missing", text: "persistent handle \($h) missing", ref: ".persistent"} ])
+      + ([ $d.persistent[] | select(($expect.persistent | length) > 0) | hx as $h | select(($expect.persistent | map(hx) | index($h)) == null) | {level: "warn", key: "persistent-foreign", text: "unknown persistent handle \($h)", ref: ".persistent"} ])
+      + ([ $expect.nv[] | hx as $h | select(($d.nv | map(hx) | index($h)) == null) | {level: "crit", key: "nv-missing", text: "NV index \($h) missing", ref: ".nv"} ])
+      + ([ $d.nv[] | select(($expect.nv | length) > 0) | hx as $h | select(($expect.nv | map(hx) | index($h)) == null) | {level: "warn", key: "nv-foreign", text: "unknown NV index \($h)", ref: ".nv"} ])
+      + (if $p != null and $p.clock.reset_count == $d.clock.reset_count and $p.pcr != $d.pcr
+         then [{level: "crit", key: "pcr-runtime", text: "PCR values changed without a reboot: \([$d.pcr | to_entries[] | select(.value != $p.pcr[.key]) | .key] | join(","))", ref: ".pcr"}] else [] end)
+      + (if $p != null and $p.nvpublic != $d.nvpublic and $p.clock.reset_count == $d.clock.reset_count
+         then [{level: "warn", key: "nv-changed", text: "NV attributes or sizes changed", ref: ".nvpublic"}] else [] end)
+      + (if $p != null and $p.permanent != $d.permanent then [{level: "crit", key: "permanent", text: "TPM2_PT_PERMANENT changed (hierarchy auth, clear, lockout)", ref: ".permanent"}] else [] end)
+      + (if $p != null and $p.firmware != $d.firmware then [{level: "crit", key: "firmware", text: "TPM firmware or manufacturer differs from before", ref: ".firmware"}] else [] end)
+      + (if ($d.lockout.counter // 0) > $expect.max_failed_tries then [{level: "warn", key: "lockout", text: "\($d.lockout.counter) failed authorizations in the TPM", ref: ".lockout"}] else [] end)
+      + (if ($d.permanent.inLockout // 0) == 1 then [{level: "crit", key: "inlockout", text: "TPM is in lockout", ref: ".permanent"}] else [] end)
+      + (if ($d.clock.safe == "no" or $d.clock.safe == false) then [{level: "warn", key: "clock", text: "TPM clock is not safe", ref: ".clock"}] else [] end);
+      {reset_count: $d.clock.reset_count, restart_count: $d.clock.restart_count, persistent: $d.persistent, nv: $d.nv,
+       lockout: $d.lockout.counter, previous: (if $p == null then null else $p.clock.reset_count end)})

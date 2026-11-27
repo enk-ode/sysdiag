@@ -1,0 +1,16 @@
+name: stale
+kind: analysis
+description: Modules with an error, without output or silent for more than two intervals
+interval: 1
+filter: |
+  ($now | fromdateiso8601) as $t
+  | .modules as $r
+  | finish(
+      [ $modules[] | select(.name != "stale") | .name as $n | .interval as $iv
+        | ($r[$n] // null) as $m
+        | if $m == null then {level: "warn", key: "never", text: "\($n) has never run", ref: ".modules.\($n)"}
+          elif $m.status == "error" and $m.error.code != "stale-input" then {level: "warn", key: "error", text: "\($n): \($m.error.code): \($m.error.message)", ref: ".modules.\($n).error"}
+          elif $iv > 0 and ($t - ($m.time | fromdateiso8601)) > (2 * $iv * 60)
+            then {level: "warn", key: "stale", text: "\($n) has not reported for \((($t - ($m.time | fromdateiso8601)) / 60) | floor) min", ref: ".modules.\($n).time"}
+          else empty end ];
+      {configured: ($modules | length), reported: ($r | length)})

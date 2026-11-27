@@ -1,0 +1,5 @@
+name: temperature
+kind: source
+description: Temperatures from sysctl (CPU, ACPI)
+interval: 1
+command: ${SYSDIAG_LIBEXEC}/temperature

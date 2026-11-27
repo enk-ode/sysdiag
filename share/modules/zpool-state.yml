@@ -1,0 +1,23 @@
+name: zpool-state
+kind: analysis
+description: Pool not ONLINE, error counters, scrub running or old
+interval: 5
+after: [zpool]
+expect:
+  scrub_max_days: 35
+filter: |
+  (.modules.zpool.result.data.pools // {}) as $p
+  | finish(
+      [ $p | to_entries[] | .key as $n | .value
+        | (if .state != "ONLINE" then {level: "crit", key: "state", text: "pool \($n) is \(.state)", ref: ".pools.\($n).state"} else empty end),
+          (if ((.error_count // "0") | tonumber) > 0 then {level: "warn", key: "errors", text: "pool \($n): \(.error_count) errors", ref: ".pools.\($n).error_count"} else empty end),
+          ((.vdevs // {}) | .. | objects | select(has("read_errors"))
+            | select(((.read_errors | tonumber) + (.write_errors | tonumber) + (.checksum_errors | tonumber)) > 0)
+            | {level: "warn", key: "vdev-errors", text: "vdev \(.name): r \(.read_errors) w \(.write_errors) c \(.checksum_errors)", ref: ".pools.\($n).vdevs"}),
+          ((.scan_stats // {})
+            | if .state == "SCANNING" then {level: "warn", key: "scan", text: "pool \($n): \(.function | ascii_downcase) running", ref: ".pools.\($n).scan_stats"}
+              elif (.end_time // "" | length) > 0 and (($now | fromdateiso8601) - (.end_time | strptime("%a %b %d %H:%M:%S %Y") | mktime)) > ($expect.scrub_max_days * 86400)
+                then {level: "warn", key: "scrub-old", text: "pool \($n): last scrub \(.end_time)", ref: ".pools.\($n).scan_stats.end_time"}
+              else empty end)
+      ];
+      ($p | map_values({state, errors: .error_count, scrub: .scan_stats.end_time})))

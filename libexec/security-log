@@ -1,0 +1,24 @@
+#!/bin/sh
+set -eu
+. "${SYSDIAG_LIBEXEC}/common"
+LOGFILE=${SECURITY_LOG:-/var/log/daily-security.log}
+[ -r "$LOGFILE" ] || err permission "$LOGFILE not readable" "{\"path\":\"$LOGFILE\"}"
+mtime=$(stat -f %m "$LOGFILE")
+jq -n -c --rawfile log "$LOGFILE" --argjson mtime "$mtime" --argjson now "$(date +%s)" '
+	($log | split("\n")
+	 | reduce .[] as $l ({cur: null, s: {}};
+	     if ($l | test("^[^ ].*:$") and ($l | test(" is vulnerable:$") | not)) then .cur = ($l | sub(":$"; "")) | .s[.cur] = []
+	     elif .cur != null and ($l | length) > 0 then .s[.cur] += [$l]
+	     else . end)
+	 | .s) as $s
+	| def sec(p): [$s | to_entries[] | select(.key | test(p)) | .value[]];
+	{ mtime: ($mtime | todate), age_hours: (($now - $mtime) / 3600 | floor),
+	    sections: $s,
+	    vulnerable: [sec("vulnerab")[] | select(test(" is vulnerable:$")) | sub(" is vulnerable:$"; "")],
+	    cves: [sec("vulnerab")[] | select(test("CVE: ")) | sub("^ *CVE: "; "")] | unique,
+	    login_failures: sec("login failures"), refused: sec("refused connections"),
+	    kernel: sec("kernel log messages"), setuid: sec("setuid"), uid0: sec("uids of 0"),
+	    checksum: sec("mismatched checksums"), passwordless: sec("passwordless"),
+	    series: { vulnerable: ([sec("vulnerab")[] | select(test(" is vulnerable:$"))] | length),
+	              cves: ([sec("vulnerab")[] | select(test("CVE: "))] | unique | length),
+	              login_failures: (sec("login failures") | length), kernel: (sec("kernel log messages") | length) } }'

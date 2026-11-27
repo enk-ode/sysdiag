@@ -1,0 +1,5 @@
+name: df
+kind: source
+description: Free space on / (check_disk)
+interval: 15
+command: ${SYSDIAG_LIBEXEC}/nagios check_disk -w 15% -c 5% -p /

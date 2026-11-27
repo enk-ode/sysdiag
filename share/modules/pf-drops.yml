@@ -1,0 +1,15 @@
+name: pf-drops
+kind: analysis
+description: Dropped packets of the last 15 minutes against a threshold, top source
+interval: 1
+after: [pf]
+expect:
+  threshold_15m: 500
+filter: |
+  .modules.pf.result.data as $d
+  | finish(
+      (if $d.status != "Enabled" then [{level: "crit", key: "disabled", text: "pf is \($d.status)", ref: ".status"}] else [] end)
+      + (if $d.series.blocked_15m > $expect.threshold_15m
+         then [{level: "warn", key: "drops-high", text: "\($d.series.blocked_15m) dropped packets in 15 min, top \($d.top[0].addr // "-") (\($d.top[0].count // 0))", ref: ".top[0]"}]
+         else [] end);
+      {blocked_15m: $d.series.blocked_15m, top: $d.top[:3]})

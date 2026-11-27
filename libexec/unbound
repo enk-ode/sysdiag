@@ -1,0 +1,23 @@
+#!/bin/sh
+set -eu
+. "${SYSDIAG_LIBEXEC}/common"
+CTL=${UNBOUND_CONTROL:-local-unbound-control}
+LOGFILE=${UNBOUND_LOG:-/var/unbound/log/unbound.log}
+need "$CTL"
+$CTL stats_noreset >stats.txt 2>err.txt || err exit "$CTL stats_noreset failed" "$(jq -n -c --rawfile e err.txt '{stderr: $e}')"
+if [ -r "$LOGFILE" ]; then
+	LC_ALL=C grep -E 'always_null|always_nxdomain|refuse' "$LOGFILE" | awk '{ print $1 " " $2 " " $3 "\t" $6 "\t" $7 "\t" $8 }' >blocks.tsv
+else
+	: >blocks.tsv
+fi
+jq -n -c --rawfile s stats.txt --rawfile b blocks.tsv --arg log "$LOGFILE" '
+	($s | split("\n") | map(select(length > 0) | split("=") | {key: .[0], value: (.[1] | tonumber? // .[1])}) | from_entries) as $st
+	| ($b | split("\n") | map(select(length > 0) | split("\t") | {time: .[0], name: (.[1] | sub("\\.$"; "")), action: .[2], client: (.[3] | sub("@.*$"; ""))})) as $bl
+	| ($st["total.num.cachehits"] // 0) as $h | ($st["total.num.cachemiss"] // 0) as $m
+	| { stats: ($st | with_entries(select(.key | test("^(total|time|num|mem|unwanted)\\.")))),
+	    blocks: { log: $log, count: ($bl | length), last: ($bl | .[-10:]),
+	              clients: ($bl | group_by(.client) | map({addr: .[0].client, count: length}) | sort_by(-.count)),
+	              names: ($bl | group_by(.name) | map({name: .[0].name, count: length}) | sort_by(-.count) | .[:10]) },
+	    series: { queries: ($st["total.num.queries"] // 0), cachehits: $h, cachemiss: $m,
+	              hit_pct: (if ($h + $m) > 0 then ($h * 1000 / ($h + $m) | round / 10) else 0 end),
+	              blocks: ($bl | length), recursion_ms: (($st["total.recursion.time.avg"] // 0) * 1000 | round) } }'

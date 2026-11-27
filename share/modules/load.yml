@@ -1,0 +1,5 @@
+name: load
+kind: source
+description: System load per core (check_load)
+interval: 1
+command: ${SYSDIAG_LIBEXEC}/nagios check_load -r -w 2,1.5,1 -c 4,3,2

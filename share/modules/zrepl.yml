@@ -1,0 +1,5 @@
+name: zrepl
+kind: source
+description: zrepl jobs and replication state
+interval: 15
+command: zrepl status --mode raw

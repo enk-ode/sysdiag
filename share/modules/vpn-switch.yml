@@ -1,0 +1,5 @@
+name: vpn-switch
+kind: source
+description: "vpn-switch: state, interface, peers with handshake age and transfer; expect.base names the vpn-switch database"
+interval: 1
+command: ${SYSDIAG_LIBEXEC}/vpn-switch

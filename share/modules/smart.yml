@@ -1,0 +1,7 @@
+name: smart
+kind: source
+description: SMART per disk (health, temperature, attributes); expect.devices names the disks, default is a scan
+interval: 30
+cost: heavy
+timeout: 120
+command: ${SYSDIAG_LIBEXEC}/smart

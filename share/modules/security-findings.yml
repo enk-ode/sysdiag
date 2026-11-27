@@ -1,0 +1,17 @@
+name: security-findings
+kind: analysis
+description: Vulnerable packages, login failures, checksums, setuid, age of the log
+interval: 60
+after: [security-log]
+expect:
+  max_age_hours: 30
+filter: |
+  .modules."security-log".result.data as $d
+  | finish(
+      (if ($d.vulnerable | length) > 0 then [{level: "warn", key: "vuln", text: "\($d.vulnerable | length) vulnerable packages (\($d.cves | length) CVE): \($d.vulnerable | join(", "))", ref: ".vulnerable"}] else [] end)
+      + (if ($d.login_failures | length) > 0 then [{level: "warn", key: "login", text: "\($d.login_failures | length) login failures", ref: ".login_failures"}] else [] end)
+      + (if ($d.refused | length) > 0 then [{level: "warn", key: "refused", text: "\($d.refused | length) refused connections", ref: ".refused"}] else [] end)
+      + (if ($d.checksum | length) > 0 then [{level: "warn", key: "checksum", text: "\($d.checksum | length) checksum mismatches", ref: ".checksum"}] else [] end)
+      + (if ($d.setuid | length) > 0 then [{level: "warn", key: "setuid", text: "setuid changes: \($d.setuid | length) lines", ref: ".setuid"}] else [] end)
+      + (if $d.age_hours > $expect.max_age_hours then [{level: "warn", key: "old", text: "security log is \($d.age_hours) h old", ref: ".mtime"}] else [] end);
+      {vulnerable: $d.vulnerable, cves: ($d.cves | length), kernel: ($d.kernel | length), mtime: $d.mtime})

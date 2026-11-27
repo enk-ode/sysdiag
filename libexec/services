@@ -1,0 +1,12 @@
+#!/bin/sh
+set -eu
+. "${SYSDIAG_LIBEXEC}/common"
+for p in $(service -e); do
+	n=$(basename "$p")
+	rc=0
+	timeout 10 service "$n" status >/dev/null 2>&1 || rc=$?
+	printf '%s\t%s\t%s\n' "$n" "$p" "$rc"
+done >svc.tsv
+jq -n -c --rawfile s svc.tsv '
+	($s | split("\n") | map(select(length > 0) | split("\t") | {name: .[0], path: .[1], rc: (.[2] | tonumber), running: (.[2] == "0")})) as $e
+	| { enabled: $e, series: { enabled: ($e | length), running: ($e | map(select(.running)) | length) } }'

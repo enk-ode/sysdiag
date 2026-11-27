@@ -1,0 +1,9 @@
+#!/bin/sh
+set -eu
+. "${SYSDIAG_LIBEXEC}/common"
+{ sysctl dev.cpu 2>/dev/null | grep '\.temperature:' ; sysctl hw.acpi.thermal 2>/dev/null | grep '\.temperature:' ; } >t.txt || true
+jq -n -c --rawfile t t.txt '
+	($t | split("\n") | map(select(length > 0) | capture("^(?<key>[^:]+): (?<v>[-0-9.]+)C") | {key, c: (.v | tonumber)})) as $all
+	| { cpu: [$all[] | select(.key | startswith("dev.cpu")) | {core: (.key | capture("dev\\.cpu\\.(?<n>[0-9]+)") | .n | tonumber), c}],
+	    acpi: [$all[] | select(.key | startswith("hw.acpi")) | {zone: (.key | capture("tz(?<n>[0-9]+)") | .n | tonumber), c}],
+	    series: { max: ($all | map(.c) | max // null) } }'

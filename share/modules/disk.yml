@@ -1,0 +1,5 @@
+name: disk
+kind: source
+description: Disk throughput and latency (iostat), ZFS ARC
+interval: 1
+command: ${SYSDIAG_LIBEXEC}/disk

@@ -1,0 +1,5 @@
+name: ntp
+kind: source
+description: Clock offset against the local ntpd (check_ntp_time)
+interval: 15
+command: ${SYSDIAG_LIBEXEC}/nagios check_ntp_time -H localhost -w 1 -c 5

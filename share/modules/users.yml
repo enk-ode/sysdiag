@@ -1,0 +1,5 @@
+name: users
+kind: source
+description: Logged-in users, load, uptime
+interval: 1
+command: w --libxo json

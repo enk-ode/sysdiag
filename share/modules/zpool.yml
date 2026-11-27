@@ -1,0 +1,5 @@
+name: zpool
+kind: source
+description: Pools, vdevs, error counters, last scrub
+interval: 5
+command: zpool status -j

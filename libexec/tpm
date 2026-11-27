@@ -1,0 +1,37 @@
+#!/bin/sh
+set -eu
+. "${SYSDIAG_LIBEXEC}/common"
+need tpm2_getcap tpm2-tools
+TPM2TOOLS_TCTI=${TPM2TOOLS_TCTI:-device:/dev/tpm0}
+export TPM2TOOLS_TCTI
+[ -r /dev/tpm0 ] && [ -w /dev/tpm0 ] || err permission "/dev/tpm0 not accessible" '{"path":"/dev/tpm0"}'
+run() { n=$1; shift; "$@" >"$n.yml" 2>"$n.err" || { printf 'fail\n' >"$n.rc"; return 0; }; printf 'ok\n' >"$n.rc"; }
+run pcr tpm2_pcrread sha256:0,1,2,3,4,5,6,7,8,9,10,11,14
+run persistent tpm2_getcap handles-persistent
+run nv tpm2_getcap handles-nv-index
+run var tpm2_getcap properties-variable
+run fixed tpm2_getcap properties-fixed
+run clock tpm2_readclock
+run nvpub tpm2_nvreadpublic
+for n in pcr persistent nv var fixed clock nvpub; do
+	[ "$(cat $n.rc)" = ok ] || err exit "tpm2 $n failed" "$(jq -n -c --arg n "$n" --rawfile e $n.err '{step: $n, stderr: ($e | .[0:500])}')"
+	sed -E 's/(^|[^"A-Za-z0-9])(0[xX][0-9A-Fa-f]+)/\1"\2"/g' "$n.yml" | yq -o=json '.' >"$n.json" 2>/dev/null || printf 'null' >"$n.json"
+done
+jq -n -c --slurpfile pcr pcr.json --slurpfile per persistent.json --slurpfile nv nv.json --slurpfile var var.json \
+	--slurpfile fixed fixed.json --slurpfile clock clock.json --slurpfile nvpub nvpub.json '
+	def num: if type == "string" and test("^0[xX]") then (ascii_downcase | ltrimstr("0x") | explode | map(if . >= 97 then . - 87 else . - 48 end) | reduce .[] as $d (0; . * 16 + $d)) else . end;
+	($var[0] // {}) as $v | ($clock[0] // {}) as $c | ($fixed[0] // {}) as $f
+	| { pcr: ($pcr[0].sha256 // $pcr[0] // {}),
+	    persistent: ($per[0] // [] | map(tostring)),
+	    nv: ($nv[0] // [] | map(tostring)),
+	    nvpublic: ($nvpub[0] // {}),
+	    permanent: ($v.TPM2_PT_PERMANENT // {}),
+	    startup_clear: ($v.TPM2_PT_STARTUP_CLEAR // {}),
+	    lockout: { counter: ($v.TPM2_PT_LOCKOUT_COUNTER // null | num), max_auth_fail: ($v.TPM2_PT_MAX_AUTH_FAIL // null | num),
+	               interval: ($v.TPM2_PT_LOCKOUT_INTERVAL // null | num), recovery: ($v.TPM2_PT_LOCKOUT_RECOVERY // null | num) },
+	    nv_counters: { defined: ($v.TPM2_PT_NV_COUNTERS // null | num), avail: ($v.TPM2_PT_NV_COUNTERS_AVAIL // null | num) },
+	    clock: (($c.clock_info // $c) | {clock, reset_count, restart_count, safe} | . + {time: $c.time}),
+	    firmware: { manufacturer: ($f.TPM2_PT_MANUFACTURER.value // null), vendor: ([$f.TPM2_PT_VENDOR_STRING_1.value, $f.TPM2_PT_VENDOR_STRING_2.value] | map(select(. != null)) | join("")),
+	                version: "\($f.TPM2_PT_FIRMWARE_VERSION_1.raw // "")/\($f.TPM2_PT_FIRMWARE_VERSION_2.raw // "")" },
+	    series: { reset_count: (($c.clock_info // $c).reset_count // null), restart_count: (($c.clock_info // $c).restart_count // null),
+	              lockout_counter: ($v.TPM2_PT_LOCKOUT_COUNTER // null | num), persistent: ($per[0] // [] | length), nv: ($nv[0] // [] | length) } }'

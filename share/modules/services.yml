@@ -1,0 +1,6 @@
+name: services
+kind: source
+description: Enabled rc services and whether they run
+interval: 5
+timeout: 120
+command: ${SYSDIAG_LIBEXEC}/services

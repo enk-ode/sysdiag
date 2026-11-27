@@ -1,0 +1,30 @@
+#!/bin/sh
+set -eu
+. "${SYSDIAG_LIBEXEC}/common"
+need vpn-switch
+need wg
+exp=${SYSDIAG_EXPECT:-}
+[ -n "$exp" ] || exp='{}'
+base=$(printf '%s' "$exp" | jq -r '.base // ""')
+[ -z "$base" ] || { VPN_SWITCH_BASE=$base; export VPN_SWITCH_BASE; }
+vpn-switch status 2>&1 | head -8 >status.txt || true
+ifc=$(awk '/^WireGuard:/ { if (match($0, /\(wg[0-9]+\)/)) print substr($0, RSTART + 1, RLENGTH - 2) }' status.txt)
+[ -n "$ifc" ] || ifc=$(wg show interfaces 2>/dev/null | awk '{ print $1 }')
+: >peers.tsv
+if [ -n "$ifc" ]; then
+	wg show "$ifc" latest-handshakes >hs.tsv 2>/dev/null || true
+	wg show "$ifc" transfer >tr.tsv 2>/dev/null || true
+	wg show "$ifc" endpoints >ep.tsv 2>/dev/null || true
+	join -t '	' hs.tsv tr.tsv | join -t '	' - ep.tsv >peers.tsv || true
+fi
+jq -n -c --rawfile s status.txt --rawfile p peers.tsv --arg ifc "$ifc" --argjson now "$(date +%s)" '
+	($s | split("\n") | map(select(length > 0))) as $lines
+	| ($lines | map(select(startswith("WireGuard:"))) | first // "" | sub("^WireGuard: *"; "") | sub(" *\\(.*$"; "")) as $told
+	| (if $told != "" then $told elif $ifc != "" then "Connected" else "Disconnected" end) as $state
+	| ($p | split("\n") | map(select(length > 0) | split("\t")
+	     | {peer: .[0], handshake_age_s: (if (.[1] | tonumber) > 0 then $now - (.[1] | tonumber) else null end),
+	        rx: (.[2] | tonumber), tx: (.[3] | tonumber), endpoint: .[4]})) as $peers
+	| { state: $state, connected: ($state == "Connected"), if: $ifc, peers: $peers, text: $lines,
+	    series: { connected: (if $state == "Connected" then 1 else 0 end),
+	              handshake_age_s: ($peers | map(.handshake_age_s // empty) | min // null),
+	              rx: ($peers | map(.rx) | add // 0), tx: ($peers | map(.tx) | add // 0) } }'

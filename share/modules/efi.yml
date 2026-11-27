@@ -1,0 +1,5 @@
+name: efi
+kind: source
+description: UEFI boot order and entries, Secure Boot, Setup Mode
+interval: 60
+command: ${SYSDIAG_LIBEXEC}/efi

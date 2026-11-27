@@ -1,0 +1,15 @@
+name: services-state
+kind: analysis
+description: Expected services that are not running (expect.services)
+interval: 5
+after: [services]
+expect:
+  services: [cron, devd, syslogd]
+filter: |
+  .modules.services.result.data.enabled as $e
+  | finish(
+      [ $expect.services[] as $s
+        | (($e[] | select(.name == $s)) // {name: $s, running: false, missing: true})
+        | select(.running | not)
+        | {level: "crit", key: "down", text: (if .missing then "service \(.name) is not enabled" else "service \(.name) is not running" end), ref: ".enabled"} ];
+      {expected: $expect.services, running: [$e[] | select(.running) | .name]})

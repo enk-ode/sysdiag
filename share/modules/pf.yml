@@ -1,0 +1,6 @@
+name: pf
+kind: source
+description: "pf: status, states, counters, last dropped packets, top sources"
+interval: 1
+timeout: 30
+command: ${SYSDIAG_LIBEXEC}/pf

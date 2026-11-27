@@ -1,0 +1,5 @@
+name: zfreight
+kind: source
+description: Stamps of the zfreight run (expect.status, default /var/spool/zfreight/jobs/status)
+interval: 30
+command: ${SYSDIAG_LIBEXEC}/zfreight

@@ -1,0 +1,5 @@
+name: unbound
+kind: source
+description: "unbound: queries, cache, blocklist hits from the log"
+interval: 1
+command: ${SYSDIAG_LIBEXEC}/unbound

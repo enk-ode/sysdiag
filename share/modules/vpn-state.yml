@@ -1,0 +1,15 @@
+name: vpn-state
+kind: analysis
+description: VPN not connected or no handshake for an hour (without traffic WireGuard does not handshake)
+interval: 1
+after: [vpn-switch]
+expect:
+  required: true
+  max_handshake_s: 3600
+filter: |
+  .modules."vpn-switch".result.data as $d
+  | finish(
+      (if $expect.required and ($d.connected | not) then [{level: "crit", key: "down", text: "VPN is \($d.state)", ref: ".state"}] else [] end)
+      + (if $d.connected and ($d.series.handshake_age_s // 0) > $expect.max_handshake_s
+         then [{level: "warn", key: "handshake", text: "last handshake \($d.series.handshake_age_s) s ago", ref: ".peers"}] else [] end);
+      {state: $d.state, if: $d.if, handshake_age_s: $d.series.handshake_age_s})

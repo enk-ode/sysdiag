@@ -1,0 +1,16 @@
+name: unbound-blocks
+kind: analysis
+description: Blocklist hits since midnight against a threshold, cache hit rate
+interval: 1
+after: [unbound]
+expect:
+  threshold_day: 500
+  hit_pct: 20
+filter: |
+  .modules.unbound.result.data as $d
+  | finish(
+      (if $d.series.blocks > $expect.threshold_day
+       then [{level: "warn", key: "blocks-high", text: "\($d.series.blocks) blocked names today, mostly \($d.blocks.names[0].name // "-")", ref: ".blocks.names"}] else [] end)
+      + (if $d.series.queries > 10000 and $d.series.hit_pct < $expect.hit_pct
+         then [{level: "warn", key: "cache", text: "cache hit rate \($d.series.hit_pct) %", ref: ".series"}] else [] end);
+      $d.series + {last: ($d.blocks.last | .[-1].name // "-")})

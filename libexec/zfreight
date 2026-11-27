@@ -1,0 +1,17 @@
+#!/bin/sh
+set -eu
+. "${SYSDIAG_LIBEXEC}/common"
+exp=${SYSDIAG_EXPECT:-}
+[ -n "$exp" ] || exp='{}'
+STATUS=$(printf '%s' "$exp" | jq -r '.status // "/var/spool/zfreight/jobs/status"')
+[ -d "$STATUS" ] || err internal "zfreight is not set up: $STATUS missing" "{\"path\":\"$STATUS\"}"
+find "$STATUS" -type f -maxdepth 1 -exec stat -f '%N	%m' {} \; | sed "s|^$STATUS/||" >st.tsv
+jq -n -c --rawfile s st.tsv '
+	($s | split("\n") | map(select(length > 0) | split("\t") | {target: (.[0] | sub("\\.[0-9-]+$"; "")), day: (.[0] | capture("\\.(?<d>[0-9-]+)$") | .d), time: (.[1] | tonumber | todate)})) as $st
+	| ($st | group_by(.day) | map(sort_by(.time) | {day: .[0].day, first: .[0].time, last: .[-1].time, last_step: .[-1].target,
+	      steps: map(.target), closed: any(.target == "close")}) | sort_by(.day)) as $runs
+	| { stamps: ($st | sort_by(.time)), newest: ($st | max_by(.time)),
+	    newest_close: ($st | map(select(.target == "close")) | max_by(.time)),
+	    newest_stream: ($st | map(select(.target == "stream")) | max_by(.time)),
+	    runs: $runs,
+	    series: { stamps: ($st | length), closed: ($runs | map(select(.closed)) | length) } }'

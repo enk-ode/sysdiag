@@ -1,0 +1,26 @@
+name: zfreight-age
+kind: analysis
+description: Age of the last completed zfreight run and runs broken off since
+interval: 30
+after: [zfreight]
+expect:
+  max_hours: 30
+  grace_hours: 2
+filter: |
+  .modules.zfreight.result.data as $d
+  | ($now | fromdateiso8601) as $t
+  | $d.newest_close as $c
+  | (if $c then ($t - ($c.time | fromdateiso8601)) / 3600 | floor else null end) as $h
+  | [$d.runs[] | select(.closed | not)
+     | select($c == null or .first > $c.time)
+     | select($t - (.first | fromdateiso8601) > $expect.grace_hours * 3600)] as $broken
+  | finish(
+      (if $d.newest == null then [{level: "crit", key: "none", text: "no zfreight stamp", ref: ".stamps"}]
+       else
+         (if $c == null then [{level: "crit", key: "never", text: "no completed zfreight run yet (close)", ref: ".runs"}]
+          elif $h > $expect.max_hours then [{level: "crit", key: "age", text: "last completed zfreight run (close \($c.day)) is \($h) h old", ref: ".newest_close"}]
+          else [] end)
+         + (if ($broken | length) > 0 then [{level: "crit", key: "broken", text: "\($broken | length) zfreight runs without close since \($broken[0].day), the latest \($broken[-1].day) after \($broken[-1].last_step)", ref: ".runs"}]
+            else [] end)
+       end);
+      {age_hours: $h, newest_close: $c, broken: ($broken | map({day, last_step}))})

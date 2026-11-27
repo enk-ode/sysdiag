@@ -1,0 +1,5 @@
+name: zfs
+kind: source
+description: Datasets with usage
+interval: 15
+command: zfs list -j -o name,used,avail,refer,mountpoint

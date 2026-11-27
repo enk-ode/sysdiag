@@ -1,0 +1,28 @@
+#!/bin/sh
+set -eu
+. "${SYSDIAG_LIBEXEC}/common"
+need smartctl smartmontools
+exp=${SYSDIAG_EXPECT:-}
+[ -n "$exp" ] || exp='{}'
+devs=$(printf '%s' "$exp" | jq -r '.devices[]?')
+[ -n "$devs" ] || devs=$(smartctl --scan -j | jq -r '.devices[] | select(.type != "scsi") | .name')
+printf '{' >all.json
+sep=
+for d in $devs; do
+	printf '%s"%s":' "$sep" "$d" >>all.json
+	smartctl -j -H -A "$d" 2>/dev/null | jq -c '
+		{ model: .model_name, serial: .serial_number, passed: .smart_status.passed,
+		  temperature: .temperature.current,
+		  nvme: .nvme_smart_health_information_log,
+		  ata: (.ata_smart_attributes.table // [] | map({id, name, value, worst, thresh, raw: .raw.value})),
+		  messages: [.smartctl.messages[]? | .string] }' >>all.json || printf 'null' >>all.json
+	sep=,
+done
+printf '}' >>all.json
+jq -c '
+	. as $d
+	| { devices: $d,
+	    series: { temp_max: ([$d[] | .temperature // empty] | max // null),
+	              media_errors: ([$d[] | .nvme.media_errors // 0] | add // 0),
+	              percentage_used: ([$d[] | .nvme.percentage_used // 0] | max // 0),
+	              failed: ([$d[] | select(.passed == false)] | length) } }' all.json

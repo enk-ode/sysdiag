@@ -1,0 +1,540 @@
+#!/bin/sh
+set -eu
+PATH=/sbin:/bin:/usr/sbin:/usr/bin:/usr/local/sbin:/usr/local/bin
+export PATH
+
+: "${SYSDIAG_PREFIX:=/usr/local}"
+: "${SYSDIAG_ETC:=${SYSDIAG_PREFIX}/etc/sysdiag}"
+: "${SYSDIAG_MODULE_DIR:=${SYSDIAG_ETC}/modules}"
+: "${SYSDIAG_VIEW_DIR:=${SYSDIAG_ETC}/views}"
+: "${SYSDIAG_EXPECT_FILE:=${SYSDIAG_ETC}/expect.yml}"
+: "${SYSDIAG_EVENTS_FILE:=${SYSDIAG_ETC}/events}"
+: "${SYSDIAG_SHARE:=${SYSDIAG_PREFIX}/share/sysdiag}"
+: "${SYSDIAG_EXAMPLES:=${SYSDIAG_PREFIX}/share/examples/sysdiag}"
+: "${SYSDIAG_LIBEXEC:=${SYSDIAG_PREFIX}/libexec/sysdiag}"
+: "${SYSDIAG_DB:=/var/db/sysdiag}"
+: "${SYSDIAG_SPOOL:=/var/spool/sysdiag}"
+export SYSDIAG_PREFIX SYSDIAG_ETC SYSDIAG_MODULE_DIR SYSDIAG_VIEW_DIR SYSDIAG_EXPECT_FILE SYSDIAG_EVENTS_FILE SYSDIAG_SHARE SYSDIAG_EXAMPLES SYSDIAG_LIBEXEC SYSDIAG_DB SYSDIAG_SPOOL
+SELF=$(realpath "$0")
+VERSION="development"
+MODULES=${SYSDIAG_DB}/modules
+HISTORY=${SYSDIAG_DB}/history
+REPORT=${SYSDIAG_DB}/report.json
+JOBS=${SYSDIAG_SPOOL}/jobs
+LOGTAG="logger -t sysdiag -p user.notice --"
+
+PRELUDE='
+def rank: {"ok":0,"error":1,"warn":2,"crit":3}[.] // 1;
+def worst: map(rank) | max // 0 | ["ok","error","warn","crit"][.];
+def finish(f; d): (f) as $f
+  | ($f | map(.level) | worst) as $s
+  | { status: $s,
+      summary: (if $s == "ok" then "" else ($f | map(select(.level == $s)) | map(.text) | join("; ")) end),
+      findings: $f, data: d };
+'
+
+help() {
+	cat <<EOT
+sysdiag -- system diagnosis: modules measure, analyses judge, one report
+
+  sysdiag list                   enabled modules with kind, interval, last status and time
+  sysdiag available              shipped modules and whether they are enabled
+  sysdiag enable <module>...|all enable shipped modules (and the modules they run after)
+  sysdiag disable <module>...    disable modules and forget their data
+  sysdiag expect <module> [key=value...]
+                                 show the expect values of a module, or set values of this host
+  sysdiag describe <module>      the module as JSON, expect values of this host merged in
+  sysdiag check <module>         validate and run once, print the result, store nothing
+  sysdiag run <module>|all       run now, store the result, rebuild the report
+  sysdiag tick                   run what is due (cron, every minute, root)
+  sysdiag view <view>            a view (<view>.jq) over the report (wheel)
+  sysdiag history <module> [n]   the last n history lines (wheel)
+  sysdiag forget <module>        remove a module from database and stamps
+  sysdiag setup [mailto=<address>] [mailfrom=<address>] [events=<host>:<port>|none]
+                                 directories, cron and newsyslog entries of this host,
+                                 and where every run is delivered as an event
+  sysdiag version
+  sysdiag help
+
+Modules: ${SYSDIAG_MODULE_DIR}/<name>.yml, owned by the caller, not writable by others.
+  'enable' links the shipped module from ${SYSDIAG_SHARE}/modules; a module
+  of your own is a file there. Values of this host never go into a module file: 'expect' writes
+  them to ${SYSDIAG_EXPECT_FILE}, and they override the expect block of the module;
+  a value is JSON (a number, true, ["a","b"]) or else a string.
+  Required: name, kind (source|analysis), description, interval (minutes, 0 = by hand only).
+  Source:   command (an sh line; wrappers live in ${SYSDIAG_LIBEXEC}); stdout is one JSON object
+            {"error":{code,message,detail}} or {"result":{status,summary,findings,data}} or just data.
+            Exit 124 becomes timeout, 127 missing-tool, any other != 0 exit. A source does not judge: status ok.
+  Analysis: filter (jq over the report); sees \$expect, \$now, \$history (the after modules, oldest first),
+            \$modules (all module files) and finish(findings; data), which derives status and summary.
+  Optional: cost light|heavy (heavy runs with nice 19), timeout (s, default 60), history slim|full,
+            after [modules], expect (free form; sources get it as SYSDIAG_EXPECT, JSON).
+
+Views: ${SYSDIAG_VIEW_DIR}/<view>.jq, else ${SYSDIAG_SHARE}/views/<view>.jq.
+Database ${SYSDIAG_DB}: report.json, modules/<name>.json, history/<name>.ndjson (rotated by newsyslog).
+Stamps ${SYSDIAG_SPOOL}/jobs/<name>; due when older than interval. The Makefile there is generated.
+Events: with ${SYSDIAG_EVENTS_FILE} (written by 'setup events=<host>:<port>') every stored
+  run goes to the syslog receiver there over UDP, as lines of tab separated fields:
+    tag sysdiag-run:      time module kind status duration summary
+    tag sysdiag-finding:  time module level key text       (one per finding)
+  The receiver puts them where it likes (an rsyslog with a database behind it); the data of
+  a run stays in the report and the history here.
+Environment: SYSDIAG_PREFIX SYSDIAG_ETC SYSDIAG_MODULE_DIR SYSDIAG_VIEW_DIR SYSDIAG_EXPECT_FILE SYSDIAG_EVENTS_FILE
+             SYSDIAG_SHARE SYSDIAG_EXAMPLES SYSDIAG_LIBEXEC SYSDIAG_DB SYSDIAG_SPOOL
+EOT
+}
+
+die() { echo "sysdiag: $*" >&2; exit 1; }
+need_root() { [ "$(id -u)" -eq 0 ] || die "root needed"; }
+now_iso() { date -u +%Y-%m-%dT%H:%M:%SZ; }
+ensure_dirs() {
+	mkdir -p "$MODULES" "$HISTORY" "$JOBS" "$SYSDIAG_SPOOL/tmp"
+	chmod 750 "$SYSDIAG_DB" "$MODULES" "$HISTORY"
+}
+
+module_names() {
+	[ -d "$SYSDIAG_MODULE_DIR" ] || return 0
+	for f in "$SYSDIAG_MODULE_DIR"/*.yml; do
+		[ -e "$f" ] || continue
+		basename "$f" .yml
+	done
+}
+
+safe_file() {
+	[ -n "$(find "$1" -maxdepth 0 -user "$(id -un)" ! -perm -g+w ! -perm -o+w -print 2>/dev/null)" ]
+}
+
+local_expect() {
+	if [ -f "$SYSDIAG_EXPECT_FILE" ]; then
+		safe_file "$SYSDIAG_EXPECT_FILE" || die "$SYSDIAG_EXPECT_FILE is not owned by $(id -un) or is writable by others"
+		yq -o=json '. // {}' "$SYSDIAG_EXPECT_FILE"
+	else
+		echo '{}'
+	fi
+}
+
+MERGE_EXPECT='def merged($l): if ($l[.name] // null) == null then . else .expect = ((.expect // {}) * $l[.name]) end;'
+
+module_json() {
+	f=$SYSDIAG_MODULE_DIR/$1.yml
+	[ -f "$f" ] || die "module $1: $f missing"
+	safe_file "$f" || die "module $1: $f is not owned by $(id -un) or is writable by others"
+	l=$(local_expect)
+	yq -o=json '.' "$f" | jq --argjson l "$l" "$MERGE_EXPECT"'merged($l)'
+}
+
+all_modules_json() {
+	cache=$SYSDIAG_SPOOL/modules.json
+	if [ -w "$SYSDIAG_SPOOL" ] && [ -s "$cache" ] \
+	   && [ -z "$(find -L "$SYSDIAG_MODULE_DIR" "$SYSDIAG_EXPECT_FILE" -maxdepth 1 \( -name '*.yml' -o -type d \) -newer "$cache" -print 2>/dev/null)" ] \
+	   && [ "$(module_names | wc -l)" -eq "$(jq length "$cache")" ]; then
+		cat "$cache"
+		return 0
+	fi
+	l=$(local_expect)
+	for n in $(module_names); do
+		f=$SYSDIAG_MODULE_DIR/$n.yml
+		safe_file "$f" || { echo "sysdiag: module $n skipped: owner or mode" >&2; continue; }
+		yq -o=json '.' "$f" 2>/dev/null || echo "sysdiag: module $n skipped: not YAML" >&2
+	done | jq -s --argjson l "$l" "$MERGE_EXPECT"'map(merged($l))' >"$cache.new.$$" 2>/dev/null || { cat "$cache.new.$$" 2>/dev/null; rm -f "$cache.new.$$"; return 0; }
+	if [ -w "$SYSDIAG_SPOOL" ]; then mv -f "$cache.new.$$" "$cache"; cat "$cache"; else cat "$cache.new.$$"; rm -f "$cache.new.$$"; fi
+}
+
+ordered_names() {
+	jq -r '(map(select(.kind == "source"))
+	        + map(select(.kind == "analysis" and ((.after // []) | length) > 0))
+	        + map(select(.kind == "analysis" and ((.after // []) | length) == 0)))[].name'
+}
+
+validate() {
+	jq -r --arg n "$1" --argjson mods "$2" '
+	def req(k): if has(k) then empty else "missing: \(k)" end;
+	[ req("name"), req("kind"), req("description"), req("interval"),
+	  (if .name != $n then "name \(.name) differs from file \($n).yml" else empty end),
+	  (if (.kind | IN("source", "analysis")) then empty else "unknown kind: \(.kind)" end),
+	  (if .kind == "source" and (has("command") | not) then "command missing" else empty end),
+	  (if .kind == "analysis" and (has("filter") | not) then "filter missing" else empty end),
+	  (if (.interval | type) != "number" then "interval is not a number" else empty end),
+	  (if has("cost") and (.cost | IN("light", "heavy") | not) then "unknown cost: \(.cost)" else empty end),
+	  (if has("history") and (.history | IN("slim", "full") | not) then "unknown history: \(.history)" else empty end),
+	  ((.after // [])[] | select(IN($mods[]) | not) | "unknown after: \(.)")
+	] | .[]'
+}
+
+build_report() {
+	set -- "$MODULES"/*.json
+	if [ -e "$1" ]; then
+		jq -s --arg h "$(hostname -s)" --arg t "$(now_iso)" "$PRELUDE"'
+		{ schema: 2, host: $h, time: $t, status: (map(.status) | worst),
+		  modules: (map({(.name): .}) | add // {}) }' "$@"
+	else
+		jq -n --arg h "$(hostname -s)" --arg t "$(now_iso)" '{schema: 2, host: $h, time: $t, status: "ok", modules: {}}'
+	fi
+}
+
+envelope() {
+	jq -c --arg name "$1" --arg kind "$2" --arg src "$3" --arg time "$4" --argjson dur "$5" --argjson mod "$6" '
+	. as $body
+	| { name: $name, kind: $kind, source: $src, time: $time, duration: $dur,
+	    interval: $mod.interval, cost: ($mod.cost // "light"),
+	    status: (if $body.error then "error" else $body.result.status end) }
+	+ $body'
+}
+
+classify_source() {
+	jq -c -s --argjson rc "$1" --rawfile err "$2" --arg kind source '
+	def fail(c; m; d): {error: {code: c, message: m, detail: d}};
+	($err | .[0:2000]) as $e
+	| if $rc == 124 then fail("timeout"; "run aborted"; {stderr: $e})
+	  elif $rc == 127 then fail("missing-tool"; "command not found"; {stderr: $e})
+	  elif length != 1 then
+	    (if $rc != 0 then fail("exit"; "command ended with \($rc)"; {rc: $rc, stderr: $e})
+	     else fail("invalid-output"; "stdout holds \(length) JSON values instead of one"; {stderr: $e}) end)
+	  else .[0] as $o
+	  | if ($o | type) == "object" and ($o | has("error")) then
+	        (if ($o | keys) == ["error"] and ($o.error.code | type) == "string" and ($o.error.message | type) == "string"
+	         then {error: ($o.error | {code, message, detail: (.detail // {})})}
+	         else fail("invalid-output"; "error object incomplete"; {head: ($o | tojson | .[0:300])}) end)
+	    elif ($o | type) == "object" and ($o | has("result")) then
+	        (if ($o | keys) != ["result"] then fail("invalid-output"; "result next to other keys"; {head: ($o | tojson | .[0:300])})
+	         elif ($o.result.status // "ok") != "ok" then fail("invalid-output"; "a source judges: status \($o.result.status)"; {})
+	         elif ($o.result | has("data") | not) then fail("invalid-output"; "result without data"; {})
+	         else {result: {status: "ok", summary: "", findings: [], data: $o.result.data}} end)
+	    elif $rc != 0 then fail("exit"; "command ended with \($rc)"; {rc: $rc, stderr: $e})
+	    else {result: {status: "ok", summary: "", findings: [], data: $o}} end
+	  end' "$3"
+}
+
+classify_analysis() {
+	jq -c -s --argjson rc "$1" --rawfile err "$2" '
+	def fail(c; m; d): {error: {code: c, message: m, detail: d}};
+	($err | .[0:2000]) as $e
+	| if $rc != 0 then fail("filter"; "jq filter failed"; {rc: $rc, stderr: $e})
+	  elif length != 1 then fail("filter"; "filter returned \(length) values instead of one"; {})
+	  else .[0] as $o
+	  | if ($o | type) == "object" and ($o | keys) == ["error"] then $o
+	    elif ($o | type) == "object" and ($o | keys) == ["result"] then $o
+	    elif ($o | type) == "object" and ($o.status | IN("ok", "warn", "crit")) and ($o.summary | type) == "string"
+	         and ($o.findings | type) == "array" and ($o | has("data"))
+	    then {result: $o}
+	    else fail("filter"; "filter returned no result object"; {head: ($o | tojson | .[0:300])}) end
+	  end' "$3"
+}
+
+deliver() {
+	[ -r "$SYSDIAG_EVENTS_FILE" ] || return 0
+	IFS=: read -r ehost eport <"$SYSDIAG_EVENTS_FILE" || return 0
+	[ -n "$ehost" ] && [ -n "$eport" ] || return 0
+	printf '%s' "$1" | jq -r '
+	def flat: tostring | gsub("[\\t\\n\\r]+"; " ");
+	. as $e
+	| (["sysdiag-run", .time, .name, .kind, .status, (.duration | tostring),
+	    ((.result.summary // "\(.error.code): \(.error.message)") | flat)] | join("\t")),
+	  ((.result.findings // [])[]
+	   | ["sysdiag-finding", $e.time, $e.name, .level, ((.key // "") | flat), ((.text // "") | flat)] | join("\t"))' \
+	| while IFS= read -r line; do
+		logger -h "$ehost" -P "$eport" -t "${line%%	*}" -p user.notice -- "${line#*	}" || true
+	done
+}
+
+history_of() {
+	for f in $(ls -r "$HISTORY/$1.ndjson".*.gz 2>/dev/null) "$HISTORY/$1.ndjson"; do
+		[ -e "$f" ] || continue
+		case $f in *.gz) zcat "$f" ;; *) cat "$f" ;; esac
+	done | jq -s 'sort_by(.time)'
+}
+
+run_module() {
+	name=$1 mode=$2
+	mods=$(all_modules_json)
+	mod=$(printf '%s' "$mods" | jq -c --arg n "$name" '.[] | select(.name == $n)')
+	[ -n "$mod" ] || mod=$(module_json "$name")
+	errs=$(printf '%s' "$mod" | validate "$name" "$(printf '%s' "$mods" | jq -c 'map(.name)')")
+	[ -z "$errs" ] || die "module $name invalid: $(printf '%s' "$errs" | tr '\n' ';')"
+	IFS='	' read -r kind tmo cost hist expect <<-EOT
+	$(printf '%s' "$mod" | jq -r '[.kind, (.timeout // 60), (.cost // "light"), (.history // "slim"), (.expect // {} | tojson)] | @tsv')
+	EOT
+	tmp=$(mktemp -d "$SYSDIAG_SPOOL/tmp/$name.XXXXXX")
+	trap 'rm -rf "$tmp"' EXIT
+	time=$(now_iso)
+	start=$(date +%s)
+	rc=0
+	if [ "$kind" = source ]; then
+		cmd=$(printf '%s' "$mod" | jq -r .command)
+		nice=
+		[ "$cost" = heavy ] && nice="nice -n 19"
+		( cd "$tmp" && TMPDIR=$tmp LC_ALL=C SYSDIAG_EXPECT=$expect \
+		  timeout -k 5 "$tmo" $nice sh -c "$cmd" >"$tmp/out" 2>"$tmp/err" ) || rc=$?
+		body=$(classify_source "$rc" "$tmp/err" "$tmp/out" 2>/dev/null) \
+		|| body=$(jq -n -c --argjson rc "$rc" --rawfile err "$tmp/err" --rawfile head "$tmp/out" '
+		   if $rc == 124 then {error: {code: "timeout", message: "run aborted", detail: {stderr: ($err | .[0:2000])}}}
+		   elif $rc == 127 then {error: {code: "missing-tool", message: "command not found", detail: {stderr: ($err | .[0:2000])}}}
+		   elif $rc != 0 then {error: {code: "exit", message: "command ended with \($rc)", detail: {rc: $rc, stderr: ($err | .[0:2000])}}}
+		   else {error: {code: "invalid-output", message: "stdout is not JSON", detail: {head: ($head | .[0:300]), stderr: ($err | .[0:2000])}}} end')
+	else
+		filter=$(printf '%s' "$mod" | jq -r .filter)
+		missing=
+		printf '[' >"$tmp/hist"
+		sep=
+		for a in $(printf '%s' "$mod" | jq -r '.after[]?'); do
+			[ -s "$MODULES/$a.json" ] || { missing="$a: no output"; break; }
+			st=$(jq -r .status "$MODULES/$a.json")
+			[ "$st" = ok ] || { missing="$a: status $st"; break; }
+			printf '%s{"%s":' "$sep" "$a" >>"$tmp/hist"
+			history_of "$a" >>"$tmp/hist"
+			printf '}' >>"$tmp/hist"
+			sep=,
+		done
+		printf ']' >>"$tmp/hist"
+		if [ -n "$missing" ]; then
+			body=$(jq -n -c --arg m "$missing" '{error: {code: "stale-input", message: $m, detail: {module: ($m | split(":")[0])}}}')
+		else
+			build_report >"$tmp/report"
+			jq -c --slurpfile h "$tmp/hist" --argjson expect "$expect" --arg now "$time" --argjson modules "$mods" \
+			   "$PRELUDE"'($h[0] | add // {}) as $history | ('"$filter"')' "$tmp/report" >"$tmp/out" 2>"$tmp/err" || rc=$?
+			body=$(classify_analysis "$rc" "$tmp/err" "$tmp/out" 2>/dev/null) \
+			|| body=$(jq -n -c --rawfile err "$tmp/err" '{error: {code: "filter", message: "filter returned no JSON", detail: {stderr: ($err | .[0:2000])}}}')
+		fi
+	fi
+	dur=$(( $(date +%s) - start ))
+	env=$(printf '%s' "$body" | envelope "$name" "$kind" "$SYSDIAG_MODULE_DIR/$name.yml" "$time" "$dur" "$mod")
+	if [ "$mode" = check ]; then
+		printf '%s\n' "$env" | jq .
+		return 0
+	fi
+	status=$(printf '%s' "$env" | jq -r .status)
+	prev=$(jq -r .status "$MODULES/$name.json" 2>/dev/null || echo -)
+	printf '%s\n' "$env" >"$MODULES/$name.json.new"
+	mv -f "$MODULES/$name.json.new" "$MODULES/$name.json"
+	if [ "$hist" = full ]; then
+		printf '%s\n' "$env" >>"$HISTORY/$name.ndjson"
+	else
+		printf '%s' "$env" | jq -c '{name, time, status, summary: .result.summary, findings: .result.findings, error, series: .result.data.series}' >>"$HISTORY/$name.ndjson"
+	fi
+	chmod 640 "$MODULES/$name.json" "$HISTORY/$name.ndjson"
+	touch "$JOBS/$name"
+	$LOGTAG "$name $status ${dur}s"
+	[ "$status" = "$prev" ] || $LOGTAG "$name $prev -> $status: $(printf '%s' "$env" | jq -r '.result.summary // .error.message')"
+	deliver "$env"
+	write_report
+}
+
+write_report() {
+	build_report >"$REPORT.new"
+	chmod 640 "$REPORT.new"
+	mv -f "$REPORT.new" "$REPORT"
+}
+
+tick() {
+	need_root
+	ensure_dirs
+	mods=$(all_modules_json)
+	names=$(printf '%s' "$mods" | jq -r '.[].name')
+	now=$(date +%s)
+	for n in $names; do
+		iv=$(printf '%s' "$mods" | jq -r --arg n "$n" '.[] | select(.name == $n) | .interval')
+		[ "$iv" -gt 0 ] 2>/dev/null || continue
+		[ -e "$JOBS/$n" ] || continue
+		age=$(( now - $(stat -f %m "$JOBS/$n") ))
+		[ "$age" -ge $(( iv * 60 - 30 )) ] && rm -f "$JOBS/$n"
+	done
+	printf '%s' "$mods" | jq -r --arg jobs "$JOBS" '
+	(map(select(.kind == "source"))
+	 + map(select(.kind == "analysis" and ((.after // []) | length) > 0))
+	 + map(select(.kind == "analysis" and ((.after // []) | length) == 0))) as $m
+	| "all: " + ($m | map("\($jobs)/\(.name)") | join(" ")),
+	  ($m[] | "\($jobs)/\(.name): " + ((.after // []) | map("\($jobs)/\(.)") | join(" ")),
+	          "\t@${SYSDIAG} run \(.name) || true")' >"$SYSDIAG_SPOOL/Makefile.new"
+	mv -f "$SYSDIAG_SPOOL/Makefile.new" "$SYSDIAG_SPOOL/Makefile"
+	lockf -t 0 "$SYSDIAG_SPOOL/lock" make -s -k -C "$SYSDIAG_SPOOL" -f Makefile SYSDIAG="$SELF" all || {
+		rc=$?
+		[ "$rc" -eq 75 ] && exit 0
+		exit "$rc"
+	}
+}
+
+list() {
+	printf '%-18s %-9s %8s %-6s %-6s %s\n' MODULE KIND INTERVAL COST STATUS TIME
+	for n in $(module_names); do
+		m=$(yq -o=json '.' "$SYSDIAG_MODULE_DIR/$n.yml" 2>/dev/null) || { printf '%-18s %s\n' "$n" "not YAML"; continue; }
+		if [ -s "$MODULES/$n.json" ]; then
+			st=$(jq -r '"\(.status) \(.time)"' "$MODULES/$n.json")
+		else
+			st="- -"
+		fi
+		printf '%-18s %-9s %8s %-6s %s\n' "$n" "$(printf '%s' "$m" | jq -r .kind)" \
+			"$(printf '%s' "$m" | jq -r .interval)" "$(printf '%s' "$m" | jq -r '.cost // "light"')" \
+			"$(printf '%s' "$st" | awk '{printf "%-6s %s", $1, $2}')"
+	done
+}
+
+view_file() {
+	for d in "$SYSDIAG_VIEW_DIR" "$SYSDIAG_SHARE/views"; do
+		[ -f "$d/$1.jq" ] && { echo "$d/$1.jq"; return 0; }
+	done
+	return 1
+}
+
+drop_cache() { rm -f "$SYSDIAG_SPOOL/modules.json"; }
+
+available() {
+	printf '%-18s %-9s %-8s %s\n' MODULE KIND STATE DESCRIPTION
+	{ ls "$SYSDIAG_SHARE/modules" 2>/dev/null; ls "$SYSDIAG_MODULE_DIR" 2>/dev/null; } | sed -n 's/\.yml$//p' | sort -u | while read -r n; do
+		a=$SYSDIAG_MODULE_DIR/$n.yml
+		f=$SYSDIAG_SHARE/modules/$n.yml
+		if [ -L "$a" ] && [ "$(readlink "$a")" = "$f" ]; then st=enabled
+		elif [ -e "$a" ] || [ -L "$a" ]; then st=local; f=$a
+		else st=-; fi
+		yq -o=json '.' "$f" 2>/dev/null | jq -r --arg n "$n" --arg st "$st" '[$n, .kind, $st, .description] | @tsv' \
+		| awk -F '\t' '{ printf "%-18s %-9s %-8s %s\n", $1, $2, $3, $4 }'
+	done
+}
+
+enable_one() {
+	f=$SYSDIAG_SHARE/modules/$1.yml
+	[ -f "$f" ] || die "enable $1: $f missing (sysdiag available)"
+	a=$SYSDIAG_MODULE_DIR/$1.yml
+	if [ -e "$a" ] && [ ! -L "$a" ]; then
+		echo "sysdiag: $1 kept: $a is a file of this host"
+		return 0
+	fi
+	if [ ! -L "$a" ] || [ "$(readlink "$a")" != "$f" ]; then
+		rm -f "$a"
+		ln -s "$f" "$a"
+		echo "enabled: $1"
+	fi
+	for dep in $(yq -o=json '.after // []' "$f" | jq -r '.[]'); do
+		( enable_one "$dep" )
+	done
+}
+
+enable() {
+	need_root
+	mkdir -p "$SYSDIAG_MODULE_DIR"
+	ensure_dirs
+	if [ "$1" = all ]; then
+		set -- $(ls "$SYSDIAG_SHARE/modules" | sed -n 's/\.yml$//p')
+	fi
+	for n in "$@"; do ( enable_one "$n" ); done
+	drop_cache
+}
+
+disable() {
+	need_root
+	for n in "$@"; do
+		a=$SYSDIAG_MODULE_DIR/$n.yml
+		[ -e "$a" ] || [ -L "$a" ] || { echo "sysdiag: $n is not enabled"; continue; }
+		users=$(all_modules_json | jq -r --arg n "$n" '[.[] | select((.after // []) | index($n)) | .name] | join(" ")')
+		[ -z "$users" ] || { echo "sysdiag: $n not disabled: named in after by $users (disable those first)" >&2; continue; }
+		drop_cache
+		[ -L "$a" ] || echo "sysdiag: $n was a file of this host, removed"
+		rm -f "$a" "$MODULES/$n.json" "$JOBS/$n" "$HISTORY/$n.ndjson" "$HISTORY/$n.ndjson".*
+		echo "disabled: $n"
+	done
+	drop_cache
+	[ ! -d "$MODULES" ] || write_report
+}
+
+expect() {
+	n=$1; shift
+	[ -f "$SYSDIAG_MODULE_DIR/$n.yml" ] || [ -f "$SYSDIAG_SHARE/modules/$n.yml" ] || die "expect $n: no such module"
+	if [ $# -eq 0 ]; then
+		if [ -f "$SYSDIAG_MODULE_DIR/$n.yml" ]; then f=$SYSDIAG_MODULE_DIR/$n.yml; else f=$SYSDIAG_SHARE/modules/$n.yml; fi
+		l=$(local_expect)
+		yq -o=json '.' "$f" | jq --argjson l "$l" '{module: (.expect // {}), host: ($l[.name] // {}), effective: ((.expect // {}) * ($l[.name] // {}))}'
+		return 0
+	fi
+	need_root
+	mkdir -p "$SYSDIAG_ETC"
+	[ -f "$SYSDIAG_EXPECT_FILE" ] || { echo '{}' >"$SYSDIAG_EXPECT_FILE"; chmod 644 "$SYSDIAG_EXPECT_FILE"; }
+	safe_file "$SYSDIAG_EXPECT_FILE" || die "$SYSDIAG_EXPECT_FILE is not owned by $(id -un) or is writable by others"
+	for kv in "$@"; do
+		case $kv in ?*=*) ;; *) die "expect $n: $kv is not key=value" ;; esac
+		yq -o=json '. // {}' "$SYSDIAG_EXPECT_FILE" \
+		| jq --arg m "$n" --arg k "${kv%%=*}" --arg v "${kv#*=}" '.[$m][$k] = ($v | try fromjson catch $v)' >"$SYSDIAG_EXPECT_FILE.new" \
+		|| { rm -f "$SYSDIAG_EXPECT_FILE.new"; die "expect $n: cannot rewrite $SYSDIAG_EXPECT_FILE"; }
+		chmod 644 "$SYSDIAG_EXPECT_FILE.new"
+		mv -f "$SYSDIAG_EXPECT_FILE.new" "$SYSDIAG_EXPECT_FILE"
+		echo "expect: $n ${kv%%=*} = ${kv#*=}"
+	done
+	drop_cache
+}
+
+setup() {
+	need_root
+	mailto= mailfrom= events=
+	for kv in "$@"; do
+		case $kv in
+		mailto=?*) mailto=${kv#*=} ;;
+		mailfrom=?*) mailfrom=${kv#*=} ;;
+		events=none) events=none ;;
+		events=?*:*[!0-9]*|events=*:) die "setup: events=<host>:<port>, the port a number" ;;
+		events=?*:?*) events=${kv#*=} ;;
+		*) die "setup [mailto=<address>] [mailfrom=<address>] [events=<host>:<port>|none]" ;;
+		esac
+	done
+	for f in cron.d.sample newsyslog.conf.sample; do
+		[ -f "$SYSDIAG_EXAMPLES/$f" ] || die "setup: $SYSDIAG_EXAMPLES/$f missing"
+	done
+	install -d -o root -g wheel -m 755 "$SYSDIAG_ETC" "$SYSDIAG_MODULE_DIR" "$SYSDIAG_VIEW_DIR" \
+		"$SYSDIAG_PREFIX/etc/cron.d" "$SYSDIAG_PREFIX/etc/newsyslog.conf.d"
+	install -d -o root -g wheel -m 750 "$SYSDIAG_DB" "$SYSDIAG_SPOOL"
+	ensure_dirs
+	cron=$SYSDIAG_PREFIX/etc/cron.d/sysdiag
+	{
+		[ -z "$mailto" ] || echo "MAILTO=$mailto"
+		[ -z "$mailfrom" ] || echo "MAILFROM=$mailfrom"
+		sed "s|@SBINDIR@|$(dirname "$SELF")|g" "$SYSDIAG_EXAMPLES/cron.d.sample"
+	} >"$cron.new"
+	chmod 644 "$cron.new"
+	mv -f "$cron.new" "$cron"
+	echo "setup: $cron (mail to ${mailto:-the owner of the crontab})"
+	install -o root -g wheel -m 644 "$SYSDIAG_EXAMPLES/newsyslog.conf.sample" "$SYSDIAG_PREFIX/etc/newsyslog.conf.d/sysdiag.conf"
+	echo "setup: $SYSDIAG_PREFIX/etc/newsyslog.conf.d/sysdiag.conf"
+	if [ "$events" = none ]; then
+		rm -f "$SYSDIAG_EVENTS_FILE"
+		echo "setup: events are delivered nowhere"
+	elif [ -n "$events" ]; then
+		printf '%s\n' "$events" >"$SYSDIAG_EVENTS_FILE.new"
+		chmod 644 "$SYSDIAG_EVENTS_FILE.new"
+		mv -f "$SYSDIAG_EVENTS_FILE.new" "$SYSDIAG_EVENTS_FILE"
+		echo "setup: $SYSDIAG_EVENTS_FILE (every run to the syslog receiver at $events)"
+	fi
+	echo "setup: $SYSDIAG_DB $SYSDIAG_SPOOL"
+	echo "setup: next 'sysdiag available', 'sysdiag enable <module>...', 'sysdiag run all'"
+}
+
+cmd=${1:-help}
+[ $# -gt 0 ] && shift
+case $cmd in
+help|-h|--help) help ;;
+version) echo "sysdiag $VERSION" ;;
+list) list ;;
+available) available ;;
+enable) [ $# -ge 1 ] || die "enable <module>...|all"; enable "$@" ;;
+disable) [ $# -ge 1 ] || die "disable <module>..."; disable "$@" ;;
+expect) [ $# -ge 1 ] || die "expect <module> [key=value...]"; expect "$@" ;;
+setup) setup "$@" ;;
+describe) [ $# -eq 1 ] || die "describe <module>"; module_json "$1" | jq . ;;
+check) [ $# -eq 1 ] || die "check <module>"; need_root; ensure_dirs
+	errs=$(module_json "$1" | validate "$1" "$(all_modules_json | jq -c 'map(.name)')")
+	[ -z "$errs" ] || die "module $1 invalid: $(printf '%s' "$errs" | tr '\n' ';')"
+	run_module "$1" check ;;
+run) [ $# -eq 1 ] || die "run <module>|all"; need_root; ensure_dirs
+	if [ "$1" = all ]; then
+		for n in $(all_modules_json | ordered_names); do
+			"$SELF" run "$n" || echo "sysdiag: $n failed" >&2
+		done
+	else
+		run_module "$1" run
+	fi ;;
+tick) tick ;;
+view) [ $# -eq 1 ] || die "view <view>"; v=$(view_file "$1") || die "view $1 missing"
+	[ -r "$REPORT" ] || die "no report at $REPORT"
+	jq -r "$PRELUDE$(cat "$v")" "$REPORT" ;;
+history) [ $# -ge 1 ] || die "history <module> [n]"; tail -n "${2:-20}" "$HISTORY/$1.ndjson" ;;
+forget) [ $# -eq 1 ] || die "forget <module>"; need_root
+	rm -f "$MODULES/$1.json" "$JOBS/$1" "$HISTORY/$1.ndjson" "$HISTORY/$1.ndjson".*
+	write_report ;;
+*) die "unknown: $cmd (sysdiag help)" ;;
+esac

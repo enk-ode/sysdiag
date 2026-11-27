@@ -1,0 +1,6 @@
+name: procs
+kind: source
+description: Processes with CPU and memory
+interval: 1
+history: slim
+command: ps --libxo json -axo pid,user,%cpu,%mem,rss,command

@@ -1,0 +1,24 @@
+#!/bin/sh
+set -eu
+. "${SYSDIAG_LIBEXEC}/common"
+need efibootmgr
+rc=0
+efibootmgr >boot.txt 2>err.txt || rc=$?
+if ! grep -q '^BootOrder' boot.txt; then
+	err exit "efibootmgr failed (rc $rc)" "$(jq -n -c --argjson rc "$rc" --rawfile e err.txt --rawfile o boot.txt '{rc: $rc, stderr: $e, head: ($o | .[0:300])}')"
+fi
+sb=$(efivar -p 8be4df61-93ca-11d2-aa0d-00e098032b8c-SecureBoot 2>/dev/null | awk 'NR == 2 { print $NF }')
+sm=$(efivar -p 8be4df61-93ca-11d2-aa0d-00e098032b8c-SetupMode 2>/dev/null | awk 'NR == 2 { print $NF }')
+jq -n -c --rawfile b boot.txt --arg sb "${sb:-}" --arg sm "${sm:-}" --argjson rc "$rc" '
+	($b | split("\n")) as $l
+	| def val(k): ($l | map(select(startswith(k))) | first // "" | sub("^[^:]*: *"; "") | gsub(" +$"; ""));
+	($l | map(capture("^(?<cur>[ +])Boot(?<id>[0-9A-Fa-f]{4})(?<act>\\*?) (?<desc>.*)$") // empty)
+	    | map({id, active: (.act == "*"), current: (.cur == "+"),
+	           name: (.desc | split(" (HD|PciRoot|VenHw|VenMedia|MemoryMapped|Fv|Uri|BBS|Vendor)\\("; null)[0] | gsub(" +$"; "")),
+	           desc})) as $e
+	| { boot_current: val("BootCurrent"), timeout: val("Timeout"), boot_next: val("BootNext"),
+	    boot_order: (val("BootOrder") | split(", *"; null) | map(select(length > 0))),
+	    entries: $e, efibootmgr_rc: $rc,
+	    secure_boot: (if $sb == "" then null else ($sb | ascii_downcase | test("01$")) end),
+	    setup_mode: (if $sm == "" then null else ($sm | ascii_downcase | test("01$")) end),
+	    series: { entries: ($e | length), secure_boot: (if $sb == "" then null elif ($sb | ascii_downcase | test("01$")) then 1 else 0 end) } }'

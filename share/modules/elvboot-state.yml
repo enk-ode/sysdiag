@@ -1,0 +1,12 @@
+name: elvboot-state
+kind: analysis
+description: Failed claims or a broken chain in the latest boot, a standing freeze mark, missing witnesses
+interval: 15
+after: [elvboot]
+filter: |
+  .modules.elvboot.result.data as $d
+  | finish(
+      (if ($d.freeze | length) > 0 then [{level: "crit", key: "freeze", text: "freeze mark stands: \($d.freeze[0])", ref: ".freeze"}] else [] end)
+      + ([ $d.fails[] | {level: (if (.text | test("chained")) then "warn" else "crit" end), key: "fail", text: "\(.section): \(.text | .[0:100])", ref: ".fails"} ])
+      + (if ($d.witnesses | length) == 0 then [{level: "warn", key: "witness", text: "no witness receipt", ref: ".witnesses"}] else [] end);
+      {fails: ($d.fails | length), passes: $d.passes, freeze: ($d.freeze | length), witnesses: ($d.witnesses | length)})

@@ -1,0 +1,9 @@
+name: elvboot
+kind: source
+description: "elvboot: the latest boot from the report, freeze mark, witness receipts (Markdown through pandoc); expect.base names the elebake database"
+interval: 15
+timeout: 120
+expect:
+  stage: daily-v1
+  command: /usr/local/bin/elvboot
+command: ${SYSDIAG_LIBEXEC}/elvboot

@@ -1,0 +1,18 @@
+#!/bin/sh
+set -eu
+. "${SYSDIAG_LIBEXEC}/common"
+DIR=${NAGIOS_PLUGINS:-/usr/local/libexec/nagios}
+[ $# -ge 1 ] || err internal "nagios <check> [arguments]" '{}'
+check=$1; shift
+[ -x "$DIR/$check" ] || err missing-tool "$DIR/$check missing" "{\"tool\":\"$check\",\"pkg\":\"monitoring-plugins\"}"
+rc=0
+"$DIR/$check" "$@" >out.txt 2>err.txt || rc=$?
+[ "$rc" -le 3 ] || rc=3
+jq -n -c --argjson rc "$rc" --arg check "$check" --args --rawfile o out.txt --rawfile e err.txt '
+	($o | split("\n") | map(select(length > 0))) as $lines
+	| ($lines | map(select(contains("|"))) | last // "" | split("|") | .[1:] | join("|") | gsub("^ +| +$"; "")) as $perf
+	| ($lines[0] // "" | split("|")[0] | gsub(" +$"; "")) as $text
+	| ($perf | [scan("'"'"'?([^'"'"'=]+)'"'"'?=([-0-9.]+)([^;]*)(?:;([^;]*))?(?:;([^;]*))?(?:;([^;]*))?(?:;([^;]*))?")]
+	   | map({key: .[0], value: {value: (.[1] | tonumber), unit: .[2], warn: .[3], crit: .[4], min: .[5], max: .[6]}}) | from_entries) as $p
+	| { check: $check, args: $ARGS.positional, rc: $rc, text: $text, perfdata: $p, stderr: ($e | .[0:500]),
+	    series: ($p | with_entries(.value |= .value)) }' -- "$@"

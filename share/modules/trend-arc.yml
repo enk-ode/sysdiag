@@ -1,0 +1,16 @@
+name: trend-arc
+kind: analysis
+description: ARC hit rate now against the mean of the history
+interval: 15
+after: [disk]
+expect:
+  drop_pct: 10
+  min_samples: 20
+filter: |
+  ($history.disk // [] | map(.series.arc_hit_pct // empty)) as $h
+  | .modules.disk.result.data.series.arc_hit_pct as $c
+  | (if ($h | length) > 0 then ($h | add / length * 10 | round / 10) else null end) as $mean
+  | finish(
+      (if ($h | length) >= $expect.min_samples and $mean != null and $c < ($mean - $expect.drop_pct)
+       then [{level: "warn", key: "drift", text: "ARC hit rate \($c) % below the mean \($mean) %", ref: ".mean"}] else [] end);
+      {current: $c, mean: $mean, samples: ($h | length)})

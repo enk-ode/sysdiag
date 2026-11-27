@@ -1,0 +1,17 @@
+name: disk-health
+kind: analysis
+description: Latency, load and ARC hit rate against thresholds
+interval: 1
+after: [disk]
+expect:
+  latency_ms: 50
+  busy_pct: 95
+  arc_hit_pct: 80
+filter: |
+  .modules.disk.result.data as $d
+  | finish(
+      [ $d.devices[] | select(.mst > $expect.latency_ms) | {level: "warn", key: "latency", text: "\(.name): \(.mst) ms per transaction", ref: ".devices"} ]
+      + [ $d.devices[] | select(.busy > $expect.busy_pct) | {level: "warn", key: "busy", text: "\(.name): \(.busy) % busy", ref: ".devices"} ]
+      + (if ($d.arc.hits + $d.arc.misses) > 1000000 and $d.arc.hit_pct < $expect.arc_hit_pct
+         then [{level: "warn", key: "arc", text: "ARC hit rate \($d.arc.hit_pct) %", ref: ".arc"}] else [] end);
+      $d.series)

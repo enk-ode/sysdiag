@@ -1,0 +1,12 @@
+name: net-pressure
+kind: analysis
+description: Addresses that pf drops and that resolve blocked names at the same time
+interval: 5
+after: [pf, unbound]
+filter: |
+  (.modules.pf.result.data.top // []) as $pf
+  | (.modules.unbound.result.data.blocks.clients // []) as $ub
+  | [ $pf[] | .addr as $a | select($ub | map(.addr) | index($a)) | {addr: $a, drops: .count, blocks: ($ub[] | select(.addr == $a) | .count)} ] as $o
+  | finish(
+      (if ($o | length) > 0 then [{level: "warn", key: "overlap", text: "\($o[0].addr): \($o[0].drops) dropped, \($o[0].blocks) blocked", ref: ".overlap"}] else [] end);
+      {overlap: $o})

@@ -1,0 +1,16 @@
+#!/bin/sh
+set -eu
+. "${SYSDIAG_LIBEXEC}/common"
+need pandoc
+exp=${SYSDIAG_EXPECT:-}
+[ -n "$exp" ] || exp='{}'
+stage=$(printf '%s' "$exp" | jq -r '.stage // "daily-v1"')
+ELVBOOT=$(printf '%s' "$exp" | jq -r '.command // "elvboot"')
+base=$(printf '%s' "$exp" | jq -r '.base // ""')
+[ -z "$base" ] || { ELEBAKE_BASE=$base; export ELEBAKE_BASE; }
+command -v "$ELVBOOT" >/dev/null 2>&1 || err missing-tool "$ELVBOOT missing (expect.command)" "{\"tool\":\"$ELVBOOT\"}"
+"$ELVBOOT" report last "$stage" 1 >report.md 2>err.txt || err exit "elvboot report last $stage 1 failed" "$(jq -n -c --rawfile e err.txt '{stderr: ($e | .[0:1000])}')"
+"$ELVBOOT" freeze "$stage" >freeze.txt 2>/dev/null || true
+"$ELVBOOT" witness "$stage" >witness.txt 2>/dev/null || true
+pandoc -f markdown -t json report.md >ast.json
+jq -c --rawfile fr freeze.txt --rawfile wi witness.txt --arg stage "$stage" -f "${SYSDIAG_LIBEXEC}/elvboot.jq" ast.json

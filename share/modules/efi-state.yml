@@ -1,0 +1,18 @@
+name: efi-state
+kind: analysis
+description: "Network boot entries except the fixed device classes of the firmware (expect.fixed), boot over the network, Secure Boot off, Setup Mode on"
+interval: 60
+after: [efi]
+expect:
+  forbidden: "(?i)pxe|network|ipv4|ipv6|http|lan|onboard nic"
+  fixed: []
+  secure_boot: true
+filter: |
+  .modules.efi.result.data as $d
+  | ($d.entries | map(select(.id as $i | $d.boot_order | index($i)))) as $ordered
+  | finish(
+      ([ $ordered[] | .id as $i | select((.name | test($expect.forbidden)) and (($expect.fixed | index($i)) == null)) | {level: "warn", key: "netboot", text: "boot entry \($i) \(.name) in the boot order", ref: ".entries"} ])
+      + ([ $d.entries[] | select((.id == $d.boot_current or .id == $d.boot_next) and (.name | test($expect.forbidden))) | {level: "crit", key: "netboot-current", text: "booted or set as next over \(.id) \(.name)", ref: ".boot_current"} ])
+      + (if $expect.secure_boot and $d.secure_boot == false then [{level: "crit", key: "secureboot", text: "Secure Boot is off", ref: ".secure_boot"}] else [] end)
+      + (if $d.setup_mode == true then [{level: "crit", key: "setupmode", text: "firmware in Setup Mode", ref: ".setup_mode"}] else [] end);
+      {order: ($ordered | map("\(.id) \(.name)")), current: $d.boot_current, secure_boot: $d.secure_boot})

@@ -1,0 +1,11 @@
+name: nagios-state
+kind: analysis
+description: Verdicts of the Nagios checks (rc 0 to 3) as findings
+interval: 1
+filter: |
+  [ .modules[] | select(.kind == "source" and .status == "ok" and (.result.data.check? // null) != null) ] as $m
+  | finish(
+      [ $m[] | .result.data as $d | (["ok", "warn", "crit", "error"][$d.rc]) as $l
+        | select($l != "ok")
+        | {level: (if $l == "error" then "warn" else $l end), key: $d.check, text: "\(.name): \($d.text)", ref: ".checks.\(.name)"} ];
+      {checks: ($m | map({(.name): {rc: .result.data.rc, text: .result.data.text}}) | add // {})})

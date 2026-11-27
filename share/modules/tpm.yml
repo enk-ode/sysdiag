@@ -1,0 +1,8 @@
+name: tpm
+kind: source
+description: "TPM: PCR banks, persistent and NV handles with attributes, lockout, clock and reset counter, firmware"
+interval: 15
+cost: heavy
+timeout: 60
+history: full
+command: ${SYSDIAG_LIBEXEC}/tpm

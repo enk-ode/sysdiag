@@ -1,0 +1,5 @@
+name: security-log
+kind: source
+description: Daily log of periodic security, by section
+interval: 60
+command: ${SYSDIAG_LIBEXEC}/security-log
