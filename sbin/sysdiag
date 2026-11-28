@@ -39,40 +39,47 @@ sysdiag -- system diagnosis: modules measure, analyses judge, one report
 
   sysdiag list                   enabled modules with kind, interval, last status and time
   sysdiag available              shipped modules and whether they are enabled
-  sysdiag enable <module>...|all enable shipped modules (and the modules they run after)
-  sysdiag disable <module>...    disable modules and forget their data
+  sysdiag enable <module>...|all enable shipped modules and the modules they run after (root)
+  sysdiag disable <module>...    disable modules and forget their data, but not a module
+                                 that an enabled module names in after, unless that one
+                                 is disabled in the same call; a refusal exits 1 (root)
   sysdiag expect <module> [key=value...]
-                                 show the expect values of a module, or set values of this host
+                                 show the expect values of a module, or set values of this host (root)
   sysdiag describe <module>      the module as JSON, expect values of this host merged in
-  sysdiag check <module>         validate and run once, print the result, store nothing
-  sysdiag run <module>|all       run now, store the result, rebuild the report
+  sysdiag check <module>         validate and run once, print the result, store nothing (root)
+  sysdiag run <module>|all       run now, store the result, rebuild the report (root)
   sysdiag tick                   run what is due (cron, every minute, root)
   sysdiag view <view>            a view (<view>.jq) over the report (wheel)
   sysdiag history <module> [n]   the last n history lines (wheel)
-  sysdiag forget <module>        remove a module from database and stamps
+  sysdiag forget <module>        remove a module from database and stamps (root)
   sysdiag setup [mailto=<address>] [mailfrom=<address>] [events=<host>:<port>|none]
                                  directories, cron and newsyslog entries of this host,
-                                 and where every run is delivered as an event
+                                 and where every run is delivered as an event (root);
+                                 an address that is not given stays as the cron entry has it
   sysdiag version
   sysdiag help
 
-Modules: ${SYSDIAG_MODULE_DIR}/<name>.yml, owned by the caller, not writable by others.
+Modules: ${SYSDIAG_MODULE_DIR}/<name>.yml, owned by root or the caller, not writable by group or others.
   'enable' links the shipped module from ${SYSDIAG_SHARE}/modules; a module
   of your own is a file there. Values of this host never go into a module file: 'expect' writes
   them to ${SYSDIAG_EXPECT_FILE}, and they override the expect block of the module;
   a value is JSON (a number, true, ["a","b"]) or else a string.
-  Required: name, kind (source|analysis), description, interval (minutes, 0 = by hand only).
+  Required: name, kind (source|analysis), description, interval (minutes, 0 = none, see Stamps).
   Source:   command (an sh line; wrappers live in ${SYSDIAG_LIBEXEC}); stdout is one JSON object
-            {"error":{code,message,detail}} or {"result":{status,summary,findings,data}} or just data.
-            Exit 124 becomes timeout, 127 missing-tool, any other != 0 exit. A source does not judge: status ok.
+            {"error":{code,message,detail}} or {"result":{data}} or just data.
+            Exit 124 becomes timeout, 127 missing-tool, any other != 0 exit. A source does not judge:
+            its status is ok, and a summary or findings in its result are dropped.
   Analysis: filter (jq over the report); sees \$expect, \$now, \$history (the after modules, oldest first),
             \$modules (all module files) and finish(findings; data), which derives status and summary.
-  Optional: cost light|heavy (heavy runs with nice 19), timeout (s, default 60), history slim|full,
-            after [modules], expect (free form; sources get it as SYSDIAG_EXPECT, JSON).
+  Optional: history slim|full, after [modules], expect (free form; sources get it as SYSDIAG_EXPECT, JSON);
+            for a source also cost light|heavy (heavy runs with nice 19) and timeout (s, default 60).
 
 Views: ${SYSDIAG_VIEW_DIR}/<view>.jq, else ${SYSDIAG_SHARE}/views/<view>.jq.
 Database ${SYSDIAG_DB}: report.json, modules/<name>.json, history/<name>.ndjson (rotated by newsyslog).
-Stamps ${SYSDIAG_SPOOL}/jobs/<name>; due when older than interval. The Makefile there is generated.
+Stamps ${SYSDIAG_SPOOL}/jobs/<name>, set by every stored run. The tick runs a module whose stamp is
+  missing, older than its interval, or older than the stamp of a module it names in after. So a module
+  with interval 0 runs once at the tick after 'enable' or 'forget', and an analysis runs as often as
+  the modules it runs after, whatever its own interval. The Makefile in ${SYSDIAG_SPOOL} is generated.
 Events: with ${SYSDIAG_EVENTS_FILE} (written by 'setup events=<host>:<port>') every stored
   run goes to the syslog receiver there over UDP, as lines of tab separated fields:
     tag sysdiag-run:      time module kind status duration summary
@@ -101,12 +108,13 @@ module_names() {
 }
 
 safe_file() {
-	[ -n "$(find "$1" -maxdepth 0 -user "$(id -un)" ! -perm -g+w ! -perm -o+w -print 2>/dev/null)" ]
+	[ -n "$(find "$1" -maxdepth 0 \( -user root -o -user "$(id -un)" \) ! -perm -g+w ! -perm -o+w -print 2>/dev/null)" ]
 }
+unsafe() { die "$1 is not owned by root or $(id -un), or is writable by others"; }
 
 local_expect() {
 	if [ -f "$SYSDIAG_EXPECT_FILE" ]; then
-		safe_file "$SYSDIAG_EXPECT_FILE" || die "$SYSDIAG_EXPECT_FILE is not owned by $(id -un) or is writable by others"
+		safe_file "$SYSDIAG_EXPECT_FILE" || unsafe "$SYSDIAG_EXPECT_FILE"
 		yq -o=json '. // {}' "$SYSDIAG_EXPECT_FILE"
 	else
 		echo '{}'
@@ -118,7 +126,7 @@ MERGE_EXPECT='def merged($l): if ($l[.name] // null) == null then . else .expect
 module_json() {
 	f=$SYSDIAG_MODULE_DIR/$1.yml
 	[ -f "$f" ] || die "module $1: $f missing"
-	safe_file "$f" || die "module $1: $f is not owned by $(id -un) or is writable by others"
+	safe_file "$f" || unsafe "module $1: $f"
 	l=$(local_expect)
 	yq -o=json '.' "$f" | jq --argjson l "$l" "$MERGE_EXPECT"'merged($l)'
 }
@@ -421,11 +429,18 @@ enable() {
 
 disable() {
 	need_root
+	rc=0
+	all=$(all_modules_json)
+	stay=$(printf '%s\n' "$@" | jq -R . | jq -cs --argjson all "$all" '
+		def users($n; $d): [$all[] | select((.after // []) | index($n)) | .name | select(. as $m | $d | index($m) | not)];
+		def step: . as $d | map(select(users(.; $d) | length == 0));
+		. as $asked | until((step | length) == length; step) as $go
+		| [$asked[] | select(. as $n | $go | index($n) | not) | {name: ., users: (users(.; $go) | join(" "))}]')
 	for n in "$@"; do
 		a=$SYSDIAG_MODULE_DIR/$n.yml
 		[ -e "$a" ] || [ -L "$a" ] || { echo "sysdiag: $n is not enabled"; continue; }
-		users=$(all_modules_json | jq -r --arg n "$n" '[.[] | select((.after // []) | index($n)) | .name] | join(" ")')
-		[ -z "$users" ] || { echo "sysdiag: $n not disabled: named in after by $users (disable those first)" >&2; continue; }
+		users=$(printf '%s' "$stay" | jq -r --arg n "$n" '[.[] | select(.name == $n) | .users] | first // ""')
+		[ -z "$users" ] || { echo "sysdiag: $n not disabled: named in after by $users (disable those too)" >&2; rc=1; continue; }
 		drop_cache
 		[ -L "$a" ] || echo "sysdiag: $n was a file of this host, removed"
 		rm -f "$a" "$MODULES/$n.json" "$JOBS/$n" "$HISTORY/$n.ndjson" "$HISTORY/$n.ndjson".*
@@ -433,6 +448,7 @@ disable() {
 	done
 	drop_cache
 	[ ! -d "$MODULES" ] || write_report
+	return $rc
 }
 
 expect() {
@@ -447,7 +463,7 @@ expect() {
 	need_root
 	mkdir -p "$SYSDIAG_ETC"
 	[ -f "$SYSDIAG_EXPECT_FILE" ] || { echo '{}' >"$SYSDIAG_EXPECT_FILE"; chmod 644 "$SYSDIAG_EXPECT_FILE"; }
-	safe_file "$SYSDIAG_EXPECT_FILE" || die "$SYSDIAG_EXPECT_FILE is not owned by $(id -un) or is writable by others"
+	safe_file "$SYSDIAG_EXPECT_FILE" || unsafe "$SYSDIAG_EXPECT_FILE"
 	for kv in "$@"; do
 		case $kv in ?*=*) ;; *) die "expect $n: $kv is not key=value" ;; esac
 		yq -o=json '. // {}' "$SYSDIAG_EXPECT_FILE" \
@@ -459,6 +475,8 @@ expect() {
 	done
 	drop_cache
 }
+
+cron_value() { sed -n "s/^$1=//p" "$2" 2>/dev/null | head -n 1; }
 
 setup() {
 	need_root
@@ -481,6 +499,8 @@ setup() {
 	install -d -o root -g wheel -m 750 "$SYSDIAG_DB" "$SYSDIAG_SPOOL"
 	ensure_dirs
 	cron=$SYSDIAG_PREFIX/etc/cron.d/sysdiag
+	[ -n "$mailto" ] || mailto=$(cron_value MAILTO "$cron")
+	[ -n "$mailfrom" ] || mailfrom=$(cron_value MAILFROM "$cron")
 	{
 		[ -z "$mailto" ] || echo "MAILTO=$mailto"
 		[ -z "$mailfrom" ] || echo "MAILFROM=$mailfrom"
@@ -515,7 +535,7 @@ enable) [ $# -ge 1 ] || die "enable <module>...|all"; enable "$@" ;;
 disable) [ $# -ge 1 ] || die "disable <module>..."; disable "$@" ;;
 expect) [ $# -ge 1 ] || die "expect <module> [key=value...]"; expect "$@" ;;
 setup) setup "$@" ;;
-describe) [ $# -eq 1 ] || die "describe <module>"; module_json "$1" | jq . ;;
+describe) [ $# -eq 1 ] || die "describe <module>"; mod=$(module_json "$1") || exit 1; printf '%s\n' "$mod" | jq . ;;
 check) [ $# -eq 1 ] || die "check <module>"; need_root; ensure_dirs
 	errs=$(module_json "$1" | validate "$1" "$(all_modules_json | jq -c 'map(.name)')")
 	[ -z "$errs" ] || die "module $1 invalid: $(printf '%s' "$errs" | tr '\n' ';')"

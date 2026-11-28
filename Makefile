@@ -1,11 +1,16 @@
 # sysdiag Makefile (BSD make).
 #
 #   make check      syntax-check the runner and the wrappers (sh -n), compile
-#                   every view, compare every module name with its file
+#                   every view, compare every module name with its file,
+#                   lint the manual page (mandoc)
+#   make manpage    docs/sysdiag.8 (pandoc) from docs/sysdiag.8.md, the source,
+#                   and docs/sysdiag.html, index.html (mandoc) -- the GitHub
+#                   Pages site is served from /docs
 #   make package    pkg/sysdiag-<version>.pkg: the runner in sbin, the wrappers
 #                   in libexec/sysdiag, modules and views in share/sysdiag,
 #                   the cron and newsyslog samples in share/examples/sysdiag,
-#                   all owned by root -- 'pkg add' installs it
+#                   the manual page in share/man/man8, all owned by root --
+#                   'pkg add' installs it
 #
 # The package carries nothing of a host. After 'pkg add':
 #   sysdiag setup mailto=<address>     directories, cron, newsyslog
@@ -22,28 +27,39 @@ PKGCOMMIT!=	git rev-parse --short HEAD 2>/dev/null || echo unknown
 P=		${PKGSTAGE}${PKGPREFIX}
 
 .MAIN: help
-.PHONY: help check stage package package-clean
+.PHONY: help check manpage stage package package-clean
 
 help:
-	@sed -n '2,13s/^# \{0,1\}//p' ${.CURDIR}/Makefile
+	@sed -n '2,18s/^# \{0,1\}//p' ${.CURDIR}/Makefile
 
 check:
 	@sh -n sbin/sysdiag
 	@for f in libexec/*; do case $$f in *.jq|*/common) ;; *) sh -n "$$f" || exit 1 ;; esac; done
 	@for f in share/views/*.jq; do jq -n "def rank: 0; $$(cat $$f) | empty" >/dev/null 2>&1 || [ $$? -ne 3 ] || { echo "check: $$f does not compile"; exit 1; }; done
 	@for f in share/modules/*.yml; do n=$$(basename $$f .yml); grep -q "^name: $$n$$" $$f || { echo "check: $$f: name differs from file"; exit 1; }; done
+	@mandoc -T lint docs/sysdiag.8
 	@echo "check: ok"
+
+manpage:
+	@command -v pandoc > /dev/null 2>&1 || { echo "manpage: pandoc not found (pkg install hs-pandoc)"; exit 1; }
+	@command -v mandoc > /dev/null 2>&1 || { echo "manpage: mandoc not found"; exit 1; }
+	@pandoc -f markdown-tex_math_dollars-raw_tex -s -t man docs/sysdiag.8.md -o docs/sysdiag.8
+	@mandoc -T lint docs/sysdiag.8
+	@mandoc -T html -O style=man.css docs/sysdiag.8 > docs/sysdiag.html
+	@cp docs/sysdiag.html docs/index.html
+	@echo "manpage: docs/sysdiag.8 docs/sysdiag.html docs/index.html"
 
 stage:
 	@mkdir -p ${P}/sbin ${P}/libexec/sysdiag ${P}/share/sysdiag/modules ${P}/share/sysdiag/views \
-	    ${P}/share/examples/sysdiag ${P}/share/doc/sysdiag
+	    ${P}/share/examples/sysdiag ${P}/share/doc/sysdiag ${P}/share/man/man8
 	@sed 's|^VERSION=.*|VERSION="${PKGVERSION} ${PKGCOMMIT}"|' sbin/sysdiag > ${P}/sbin/sysdiag && chmod 0555 ${P}/sbin/sysdiag
 	@install -m 0555 libexec/* ${P}/libexec/sysdiag/
 	@chmod 0444 ${P}/libexec/sysdiag/common ${P}/libexec/sysdiag/*.jq
 	@install -m 0444 share/modules/*.yml ${P}/share/sysdiag/modules/
 	@install -m 0444 share/views/*.jq ${P}/share/sysdiag/views/
 	@install -m 0444 share/examples/* ${P}/share/examples/sysdiag/
-	@install -m 0444 README.md LICENSE docs/*.md ${P}/share/doc/sysdiag/
+	@install -m 0444 README.md LICENSE docs/MODULES.md ${P}/share/doc/sysdiag/
+	@install -m 0444 docs/sysdiag.8 ${P}/share/man/man8/
 
 package: package-clean stage
 	@mkdir -p ${PKGDIR}

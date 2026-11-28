@@ -46,11 +46,13 @@ what they measure with: `monitoring-plugins` (df, load, ntp),
 - `setup` creates the directories and writes
   `/usr/local/etc/cron.d/sysdiag` (the tick every minute, `periodic
   security` at night, the mail in the morning) and
-  `/usr/local/etc/newsyslog.conf.d/sysdiag.conf`.
+  `/usr/local/etc/newsyslog.conf.d/sysdiag.conf`. A later `setup` without
+  `mailto` or `mailfrom` keeps the address the cron entry has.
 - `enable` links a shipped module into `/usr/local/etc/sysdiag/modules`
   and enables the modules it runs after. `enable all` takes every shipped
   module.
-- From then on cron runs what is due.
+- From then on cron runs what is due: a module whose interval has passed,
+  and with it the analyses that run after it, whatever their own interval.
 
 ## Values of a host
 
@@ -71,7 +73,9 @@ An upgrade replaces the shipped modules; the links and `expect.yml` stay.
     sysdiag list                    enabled modules, last status and time
     sysdiag available               shipped modules and whether they are enabled
     sysdiag enable <module>...|all
-    sysdiag disable <module>...     also forgets the data of the module
+    sysdiag disable <module>...     also forgets the data of the module; not
+                                    while an enabled module runs after it,
+                                    unless both are named; a refusal exits 1
     sysdiag expect <module> [key=value...]
     sysdiag describe <module>       the module as JSON, host values merged in
     sysdiag check <module>          run once, print, store nothing
@@ -83,7 +87,12 @@ An upgrade replaces the shipped modules; the links and `expect.yml` stay.
     sysdiag setup [mailto=<address>] [mailfrom=<address>] [events=<host>:<port>|none]
     sysdiag version
 
-`sysdiag help` prints the same with the module format.
+`enable`, `disable`, `expect` with values, `check`, `run`, `tick`, `forget`
+and `setup` need root; `view` and `history` read the database, which root
+and the group wheel can read.
+
+`sysdiag help` prints the same with the module format. The manual page
+`sysdiag(8)` is [docs/sysdiag.8.md](docs/sysdiag.8.md); `make manpage` renders it.
 
 ## Events
 
@@ -129,8 +138,8 @@ Sources and the analyses over them:
 
 ## Own modules and views
 
-A file `/usr/local/etc/sysdiag/modules/<name>.yml` owned by root is a
-module of this host; a file `/usr/local/etc/sysdiag/views/<view>.jq` is a
+A file `/usr/local/etc/sysdiag/modules/<name>.yml` owned by root and not
+writable by group or others is a module of this host; a file `/usr/local/etc/sysdiag/views/<view>.jq` is a
 view of this host and wins over a shipped view of the same name. The
 format is in [docs/MODULES.md](docs/MODULES.md).
 

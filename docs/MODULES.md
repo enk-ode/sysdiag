@@ -3,20 +3,20 @@
 ## A module
 
 A module is a YAML file `<name>.yml`. The runner accepts it only if it is
-owned by the caller (root) and not writable by group or others.
+owned by root or by the caller and not writable by group or others.
 
 | Key | Meaning |
 |---|---|
 | `name` | must equal the file name |
 | `kind` | `source` or `analysis` |
 | `description` | one line |
-| `interval` | minutes; `0` runs by hand only |
+| `interval` | minutes between two runs by the tick; `0`: none, see *The tick* |
 | `command` | source: an sh line |
 | `filter` | analysis: a jq program over the report |
-| `after` | modules that must have run before; an analysis gets their history |
+| `after` | modules that must have run before; this module runs again whenever one of them has run; an analysis gets their history |
 | `expect` | free form values; the host overrides them with `sysdiag expect` |
-| `timeout` | seconds, default 60 |
-| `cost` | `light` or `heavy` (heavy runs with `nice 19`) |
+| `timeout` | source: seconds, default 60 |
+| `cost` | source: `light` or `heavy` (heavy runs with `nice 19`) |
 | `history` | `slim` (status, summary, findings, series) or `full` |
 
 ## A source measures
@@ -30,11 +30,13 @@ owned by the caller (root) and not writable by group or others.
 - The command runs in an empty temporary directory with `LC_ALL=C`; the
   effective `expect` block is in `SYSDIAG_EXPECT` as JSON.
 - stdout is exactly one JSON object: `{"error": {code, message, detail}}`,
-  or `{"result": {..., data}}`, or just the data.
+  or `{"result": {"data": ...}}`, or just the data.
 - Exit 124 becomes the error `timeout`, 127 `missing-tool`, any other
   non-zero exit `exit`; output that is not one JSON object becomes
   `invalid-output`.
-- A source does not judge. Its status is `ok` or `error`.
+- A source does not judge. Its status is `ok` or `error`; a status other
+  than `ok` in its result is the error `invalid-output`, a summary or
+  findings in it are dropped.
 - What the history shall keep in `slim` mode goes into `data.series`, a
   flat object of numbers.
 
@@ -74,7 +76,8 @@ The filter runs over the report and sees
 A finding is `{level, key, text, ref}` with level `warn` or `crit`; `key`
 is stable and names the kind of finding, `ref` is a jq path into the data.
 An `after` module that has no output or is not `ok` makes the analysis end
-with the error `stale-input`.
+with the error `stale-input`. `timeout` and `cost` do not apply to an
+analysis.
 
 ## The report
 
@@ -107,3 +110,14 @@ cron calls `sysdiag tick` every minute. The tick removes the stamps of the
 modules that are due, generates a Makefile from the `after` relations in
 `/var/spool/sysdiag` and runs it under a lock; a tick that finds the lock
 held ends quietly.
+
+A stamp is set by every stored run. The tick runs a module whose stamp is
+missing, older than its interval, or older than the stamp of a module it
+names in `after`:
+
+- A module with the interval 0 runs once at the tick after `enable` or
+  `forget`, and from then on only with `sysdiag run` or after one of its
+  `after` modules.
+- An analysis runs as often as the modules it runs after, even if its own
+  interval has not passed: `trend-arc` (15) runs every minute after `disk`
+  (1).
