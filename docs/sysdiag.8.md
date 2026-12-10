@@ -10,7 +10,7 @@ sysdiag - modular health checks: modules measure and judge, one JSON report
 
 **sysdiag** *command* [*arguments*]
 
-**sysdiag setup** [**mailto**=*address*] [**mailfrom**=*address*] [**events**=*host*:*port* | **events=none**]
+**sysdiag setup** [**mailto**=*address*] [**mailfrom**=*address*] [**events**=*socket* | **events**=*host*:*port* | **events=none**]
 
 **sysdiag enable** *module*... | **all**
 
@@ -19,6 +19,8 @@ sysdiag - modular health checks: modules measure and judge, one JSON report
 **sysdiag run** *module* | **all**
 
 **sysdiag view** *view*
+
+**sysdiag complete** *word*...
 
 **sysdiag help**
 
@@ -115,14 +117,19 @@ Called without a command, **sysdiag** prints its help.
 :   Remove the last result, the stamp and the history of the module and
     rebuild the report. The module file stays. Needs root.
 
-**setup** [**mailto**=*address*] [**mailfrom**=*address*] [**events**=*host*:*port* | **events=none**]
+**setup** [**mailto**=*address*] [**mailfrom**=*address*] [**events**=*socket* | **events**=*host*:*port* | **events=none**]
 :   Prepare this host: create the directories for modules, views, the
     database and the spool; write `/usr/local/etc/cron.d/sysdiag` from the
     cron sample, preceded by `MAILTO` and `MAILFROM` lines; an address
     that is not given is taken from the cron entry already there; install `/usr/local/etc/newsyslog.conf.d/sysdiag.conf`.
-    **events**=*host*:*port* writes the events file, **events=none**
+    **events**=*socket* and **events**=*host*:*port* write the events file, **events=none**
     removes it; without either the file stays as it is. The cron and
     newsyslog entries are rewritten on every call. Needs root.
+
+**complete** *word*...
+:   Print what may stand in place of the last *word*, one a line: the
+    commands, the modules, the views, the names of the values of
+    **setup**. `completion/sysdiag.bash` asks this at every Tab.
 
 **version**
 :   Print the version. A packaged **sysdiag** prints the package version
@@ -178,8 +185,16 @@ Keys of a module:
 **history**
 :   `slim` (the default) or `full`. See *Report and history*.
 
-A module with a missing required key, an unknown value for `kind`, `cost`
-or `history`, a name that differs from its file or an `after` entry that is
+**priority**
+:   `user.notice` (the default) or `security.info`: the syslog priority of
+    every line the module's runs write (see *Report and history* and
+    EVENTS). A module whose summary names what only root may read (the
+    claims of a boot that failed) takes `security.info`: FreeBSD's
+    syslog.conf keeps that out of `/var/log/messages` (0644) and in
+    `/var/log/security` (0600).
+
+A module with a missing required key, an unknown value for `kind`, `cost`,
+`history` or `priority`, a name that differs from its file or an `after` entry that is
 not an enabled module is invalid and does not run.
 
 ## A source
@@ -295,7 +310,7 @@ slim` a line holds name, time, status, summary, findings, error and
 rotates the history files with the entry **setup** installs.
 
 Every stored run writes a line *name* *status* *duration* to syslog with
-the tag `sysdiag` and the priority user.notice; a change of status writes a
+the tag `sysdiag` and the module's `priority`; a change of status writes a
 second line with the old status, the new status and the summary or the
 error message.
 
@@ -355,10 +370,17 @@ Shipped views:
 
 # EVENTS
 
-With an events file, every stored run is also sent to a syslog receiver
-over UDP with logger(1). The file holds one line *host*`:`*port* and is
-written by **setup events**=*host*:*port*. A run is sent as lines of
-tab separated fields under two tags:
+With an events file, every stored run is also written to syslog with
+logger(1). The file holds one line and is written by **setup**:
+the absolute path of a syslog socket of this host (**events**=*socket*,
+`/var/run/log`, or the socket a log service keeps for root alone); or
+*host*`:`*port* (**events**=*host*:*port*) for a syslog receiver over UDP,
+which can lose a line when the receiver is not listening. The socket is
+named, never assumed: which socket syslog(3) takes is the choice of the
+system. A line the socket or the receiver refuses is reported under the
+tag `sysdiag`, and so is an events file that names neither. A run is
+written as lines of tab separated fields, with the module's `priority`,
+under two tags:
 
 **sysdiag-run**
 :   time, module, kind, status, duration in seconds, summary. For an error
@@ -527,7 +549,8 @@ defaults:
 :   The expect values of this host.
 
 `/usr/local/etc/sysdiag/events`
-:   Host and port of the syslog receiver for events.
+:   Where events go: the path of a syslog socket, or host and port of a
+    syslog receiver.
 
 `/usr/local/etc/cron.d/sysdiag`
 :   The tick every minute, `periodic security` at 03:31 into
@@ -623,6 +646,21 @@ Set up a host, enable three modules, run them and read the mail view:
     sysdiag run all
     sysdiag view mail
 
+What the mail view prints on a host where two sources lack their tool and
+two expected services are down (the first line carries the worst status, a
+module that is ok takes no line):
+
+    sysdiag myhost 2026-11-28T16:46:06Z: crit
+
+    [error] df: /usr/local/libexec/nagios/check_disk missing
+    [error] load: /usr/local/libexec/nagios/check_load missing
+    [crit] services-state: service cron is not running; service syslogd is not running
+        crit down: service cron is not running
+        crit down: service syslogd is not running
+    [warn] stale: df: missing-tool: /usr/local/libexec/nagios/check_disk missing; load: missing-tool: /usr/local/libexec/nagios/check_load missing
+        warn error: df: missing-tool: /usr/local/libexec/nagios/check_disk missing
+        warn error: load: missing-tool: /usr/local/libexec/nagios/check_load missing
+
 Values of this host:
 
     sysdiag expect services-state 'services=["pf","devd","sshd"]'
@@ -639,9 +677,9 @@ One detail from the report, and the last five runs of a module:
     sysdiag view json | jq '.modules.zpool.result.data.pools'
     sysdiag history disk 5
 
-Deliver every run to a syslog receiver, and end that again:
+Write every run to the syslog socket of the host, and end that again:
 
-    sysdiag setup events=127.0.0.1:5514
+    sysdiag setup events=/var/run/log
     sysdiag setup events=none
 
 # SEE ALSO

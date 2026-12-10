@@ -31,6 +31,7 @@ what they measure with: `monitoring-plugins` (df, load, ntp),
 | `/usr/local/share/sysdiag/modules/` | the shipped modules |
 | `/usr/local/share/sysdiag/views/` | the shipped views |
 | `/usr/local/share/examples/sysdiag/` | samples for cron and newsyslog |
+| `/usr/local/share/bash-completion/completions/sysdiag` | completion for bash: commands, modules, views |
 | `/usr/local/etc/sysdiag/` | this host: enabled modules, `expect.yml`, own views |
 | `/var/db/sysdiag/` | report, last result and history per module |
 | `/var/spool/sysdiag/` | stamps, lock, generated Makefile |
@@ -53,6 +54,40 @@ what they measure with: `monitoring-plugins` (df, load, ntp),
   module.
 - From then on cron runs what is due: a module whose interval has passed,
   and with it the analyses that run after it, whatever their own interval.
+
+## An example report
+
+A host with nine modules enabled, two of them without their tool, after
+`sysdiag run all`. `sysdiag list` shows every module with its last status:
+
+    MODULE             KIND      INTERVAL COST   STATUS TIME
+    df                 source          15 light  error  2026-11-28T16:46:04Z
+    load               source           1 light  error  2026-11-28T16:46:04Z
+    nagios-state       analysis         1 light  ok     2026-11-28T16:46:06Z
+    procs              source           1 light  ok     2026-11-28T16:46:04Z
+    services-state     analysis         5 light  crit   2026-11-28T16:46:05Z
+    services           source           5 light  ok     2026-11-28T16:46:05Z
+    stale              analysis         1 light  warn   2026-11-28T16:46:06Z
+    temperature        source           1 light  ok     2026-11-28T16:46:05Z
+    users              source           1 light  ok     2026-11-28T16:46:05Z
+
+`sysdiag view mail` is what cron sends at 06:00. The first line carries the
+worst status; a module that is ok takes no line:
+
+    sysdiag myhost 2026-11-28T16:46:06Z: crit
+
+    [error] df: /usr/local/libexec/nagios/check_disk missing
+    [error] load: /usr/local/libexec/nagios/check_load missing
+    [crit] services-state: service cron is not running; service syslogd is not running
+        crit down: service cron is not running
+        crit down: service syslogd is not running
+    [warn] stale: df: missing-tool: /usr/local/libexec/nagios/check_disk missing; load: missing-tool: /usr/local/libexec/nagios/check_load missing
+        warn error: df: missing-tool: /usr/local/libexec/nagios/check_disk missing
+        warn error: load: missing-tool: /usr/local/libexec/nagios/check_load missing
+
+The two sources that could not run end as `error`; the analysis `stale`
+turns that into findings, `services-state` judges what `services` measured.
+Everything else is one query away: `sysdiag view json | jq .modules.procs`.
 
 ## Values of a host
 
@@ -84,7 +119,7 @@ An upgrade replaces the shipped modules; the links and `expect.yml` stay.
     sysdiag view <view>             mail, json, conky, conky-status, ...
     sysdiag history <module> [n]
     sysdiag forget <module>
-    sysdiag setup [mailto=<address>] [mailfrom=<address>] [events=<host>:<port>|none]
+    sysdiag setup [mailto=<address>] [mailfrom=<address>] [events=<socket>|<host>:<port>|none]
     sysdiag version
 
 `enable`, `disable`, `expect` with values, `check`, `run`, `tick`, `forget`
@@ -96,11 +131,14 @@ and the group wheel can read.
 
 ## Events
 
-    sysdiag setup events=127.0.0.1:5514
+    sysdiag setup events=/var/run/log
 
 writes `/usr/local/etc/sysdiag/events`. From then on every stored run is
-also sent to the syslog receiver at that address over UDP, as lines of tab
-separated fields under two tags:
+also written to the syslog socket of that path (the socket is named, never
+assumed: a log service may keep one for root alone and trust what comes
+from it), as lines of tab separated fields under two tags
+(`events=<host>:<port>` sends them to a syslog receiver over UDP instead,
+which can lose a line when the receiver is not listening):
 
 | Tag | Fields |
 |---|---|

@@ -24,13 +24,14 @@
 <h2 class="Sh" id="SYNOPSIS"><a class="permalink" href="#SYNOPSIS">SYNOPSIS</a></h2>
 <p class="Pp"><b>sysdiag</b> <i>command</i> [<i>arguments</i>]</p>
 <p class="Pp"><b>sysdiag setup</b> [<b>mailto</b>=<i>address</i>]
-    [<b>mailfrom</b>=<i>address</i>] [<b>events</b>=<i>host</i>:<i>port</i> |
-    <b>events=none</b>]</p>
+    [<b>mailfrom</b>=<i>address</i>] [<b>events</b>=<i>socket</i> |
+    <b>events</b>=<i>host</i>:<i>port</i> | <b>events=none</b>]</p>
 <p class="Pp"><b>sysdiag enable</b> <i>module</i>... | <b>all</b></p>
 <p class="Pp"><b>sysdiag expect</b> <i>module</i>
   [<i>key</i>=<i>value</i>...]</p>
 <p class="Pp"><b>sysdiag run</b> <i>module</i> | <b>all</b></p>
 <p class="Pp"><b>sysdiag view</b> <i>view</i></p>
+<p class="Pp"><b>sysdiag complete</b> <i>word</i>...</p>
 <p class="Pp"><b>sysdiag help</b></p>
 </section>
 <section class="Sh">
@@ -129,16 +130,24 @@
       rebuild the report. The module file stays. Needs root.</dd>
   <dt id="setup"><a class="permalink" href="#setup"><b>setup</b>
     [<b>mailto</b>=<i>address</i>] [<b>mailfrom</b>=<i>address</i>]
-    [<b>events</b>=<i>host</i>:<i>port</i> | <b>events=none</b>]</a></dt>
+    [<b>events</b>=<i>socket</i> | <b>events</b>=<i>host</i>:<i>port</i> |
+    <b>events=none</b>]</a></dt>
   <dd>Prepare this host: create the directories for modules, views, the database
       and the spool; write <span class="Li">/usr/local/etc/cron.d/sysdiag</span>
       from the cron sample, preceded by <span class="Li">MAILTO</span> and
       <span class="Li">MAILFROM</span> lines; an address that is not given is
       taken from the cron entry already there; install
       <span class="Li">/usr/local/etc/newsyslog.conf.d/sysdiag.conf</span>.
-      <b>events</b>=<i>host</i>:<i>port</i> writes the events file,
-      <b>events=none</b> removes it; without either the file stays as it is. The
-      cron and newsyslog entries are rewritten on every call. Needs root.</dd>
+      <b>events</b>=<i>socket</i> and <b>events</b>=<i>host</i>:<i>port</i>
+      write the events file, <b>events=none</b> removes it; without either the
+      file stays as it is. The cron and newsyslog entries are rewritten on every
+      call. Needs root.</dd>
+  <dt id="complete"><a class="permalink" href="#complete"><b>complete</b>
+    <i>word</i>...</a></dt>
+  <dd>Print what may stand in place of the last <i>word</i>, one a line: the
+      commands, the modules, the views, the names of the values of <b>setup</b>.
+      <span class="Li">completion/sysdiag.bash</span> asks this at every
+    Tab.</dd>
   <dt id="version"><a class="permalink" href="#version"><b>version</b></a></dt>
   <dd>Print the version. A packaged <b>sysdiag</b> prints the package version
       and the commit, a checkout prints
@@ -188,12 +197,20 @@
   <dt id="history~2"><a class="permalink" href="#history~2"><b>history</b></a></dt>
   <dd><span class="Li">slim</span> (the default) or
       <span class="Li">full</span>. See <i>Report and history</i>.</dd>
+  <dt id="priority"><a class="permalink" href="#priority"><b>priority</b></a></dt>
+  <dd><span class="Li">user.notice</span> (the default) or
+      <span class="Li">security.info</span>: the syslog priority of every line
+      the module&#x2019;s runs write (see <i>Report and history</i> and EVENTS).
+      A module whose summary names what only root may read (the claims of a boot
+      that failed) takes <span class="Li">security.info</span>: FreeBSD&#x2019;s
+      syslog.conf keeps that out of <span class="Li">/var/log/messages</span>
+      (0644) and in <span class="Li">/var/log/security</span> (0600).</dd>
 </dl>
 <p class="Pp">A module with a missing required key, an unknown value for
-    <span class="Li">kind</span>, <span class="Li">cost</span> or
-    <span class="Li">history</span>, a name that differs from its file or an
-    <span class="Li">after</span> entry that is not an enabled module is invalid
-    and does not run.</p>
+    <span class="Li">kind</span>, <span class="Li">cost</span>,
+    <span class="Li">history</span> or <span class="Li">priority</span>, a name
+    that differs from its file or an <span class="Li">after</span> entry that is
+    not an enabled module is invalid and does not run.</p>
 <section class="Ss">
 <h3 class="Ss" id="A_source"><a class="permalink" href="#A_source">A
   source</a></h3>
@@ -339,8 +356,9 @@
     files with the entry <b>setup</b> installs.</p>
 <p class="Pp">Every stored run writes a line <i>name</i> <i>status</i>
     <i>duration</i> to syslog with the tag <span class="Li">sysdiag</span> and
-    the priority user.notice; a change of status writes a second line with the
-    old status, the new status and the summary or the error message.</p>
+    the module&#x2019;s <span class="Li">priority</span>; a change of status
+    writes a second line with the old status, the new status and the summary or
+    the error message.</p>
 </section>
 <section class="Sh">
 <h2 class="Sh" id="THE_TICK"><a class="permalink" href="#THE_TICK">THE
@@ -401,11 +419,18 @@
 </section>
 <section class="Sh">
 <h2 class="Sh" id="EVENTS"><a class="permalink" href="#EVENTS">EVENTS</a></h2>
-<p class="Pp">With an events file, every stored run is also sent to a syslog
-    receiver over UDP with logger(1). The file holds one line
-    <i>host</i><span class="Li">:</span><i>port</i> and is written by <b>setup
-    events</b>=<i>host</i>:<i>port</i>. A run is sent as lines of tab separated
-    fields under two tags:</p>
+<p class="Pp">With an events file, every stored run is also written to syslog
+    with logger(1). The file holds one line and is written by <b>setup</b>: the
+    absolute path of a syslog socket of this host (<b>events</b>=<i>socket</i>,
+    <span class="Li">/var/run/log</span>, or the socket a log service keeps for
+    root alone); or <i>host</i><span class="Li">:</span><i>port</i>
+    (<b>events</b>=<i>host</i>:<i>port</i>) for a syslog receiver over UDP,
+    which can lose a line when the receiver is not listening. The socket is
+    named, never assumed: which socket syslog(3) takes is the choice of the
+    system. A line the socket or the receiver refuses is reported under the tag
+    <span class="Li">sysdiag</span>, and so is an events file that names
+    neither. A run is written as lines of tab separated fields, with the
+    module&#x2019;s <span class="Li">priority</span>, under two tags:</p>
 <dl class="Bl-tag">
   <dt id="sysdiag-run"><a class="permalink" href="#sysdiag-run"><b>sysdiag-run</b></a></dt>
   <dd>time, module, kind, status, duration in seconds, summary. For an error the
@@ -580,7 +605,8 @@
   <dt><span class="Li">/usr/local/etc/sysdiag/expect.yml</span></dt>
   <dd>The expect values of this host.</dd>
   <dt><span class="Li">/usr/local/etc/sysdiag/events</span></dt>
-  <dd>Host and port of the syslog receiver for events.</dd>
+  <dd>Where events go: the path of a syslog socket, or host and port of a syslog
+      receiver.</dd>
   <dt><span class="Li">/usr/local/etc/cron.d/sysdiag</span></dt>
   <dd>The tick every minute, <span class="Li">periodic security</span> at 03:31
       into <span class="Li">/var/log/daily-security.log</span>, the view
@@ -682,6 +708,28 @@ sysdiag view mail
     </pre>
   </dd>
 </dl>
+<p class="Pp">What the mail view prints on a host where two sources lack their
+    tool and two expected services are down (the first line carries the worst
+    status, a module that is ok takes no line):</p>
+<dl class="Bl-tag">
+  <dt></dt>
+  <dd>
+    <pre>sysdiag myhost 2026-11-28T16:46:06Z: crit
+[error] df: /usr/local/libexec/nagios/check_disk missing
+[error] load: /usr/local/libexec/nagios/check_load missing
+[crit] services-state: service cron is not running; service syslogd is not running
+<br/>
+    crit down: service cron is not running
+<br/>
+    crit down: service syslogd is not running
+[warn] stale: df: missing-tool: /usr/local/libexec/nagios/check_disk missing; load: missing-tool: /usr/local/libexec/nagios/check_load missing
+<br/>
+    warn error: df: missing-tool: /usr/local/libexec/nagios/check_disk missing
+<br/>
+    warn error: load: missing-tool: /usr/local/libexec/nagios/check_load missing
+    </pre>
+  </dd>
+</dl>
 <p class="Pp">Values of this host:</p>
 <dl class="Bl-tag">
   <dt></dt>
@@ -711,11 +759,12 @@ sysdiag history disk 5
     </pre>
   </dd>
 </dl>
-<p class="Pp">Deliver every run to a syslog receiver, and end that again:</p>
+<p class="Pp">Write every run to the syslog socket of the host, and end that
+    again:</p>
 <dl class="Bl-tag">
   <dt></dt>
   <dd>
-    <pre>sysdiag setup events=127.0.0.1:5514
+    <pre>sysdiag setup events=/var/run/log
 sysdiag setup events=none
     </pre>
   </dd>

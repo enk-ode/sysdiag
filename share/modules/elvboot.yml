@@ -1,6 +1,7 @@
 name: elvboot
 kind: source
 description: "elvboot: the latest boot from the report, freeze mark, witness receipts (Markdown through pandoc); expect.base names the elebake database"
+priority: security.info
 interval: 15
 timeout: 120
 expect:

@@ -23,7 +23,8 @@ PKGDIR?=	${.CURDIR}/pkg
 PKGSTAGE?=	${.CURDIR}/pkgstage
 PKGPREFIX?=	/usr/local
 PKGABI!=	pkg config ABI 2>/dev/null || echo unknown
-PKGCOMMIT!=	git rev-parse --short HEAD 2>/dev/null || echo unknown
+# a package built from a git archive carries its commit in VERSION (export-subst); a checkout asks git
+PKGCOMMIT!=	grep -E '^[0-9a-f]{7,}$$' ${.CURDIR}/VERSION 2>/dev/null || git -C ${.CURDIR} rev-parse --short HEAD 2>/dev/null || echo unknown
 P=		${PKGSTAGE}${PKGPREFIX}
 
 .MAIN: help
@@ -34,6 +35,7 @@ help:
 
 check:
 	@sh -n sbin/sysdiag
+	@bash -n completion/sysdiag.bash
 	@for f in libexec/*; do case $$f in *.jq|*/common) ;; *) sh -n "$$f" || exit 1 ;; esac; done
 	@for f in share/views/*.jq; do jq -n "def rank: 0; $$(cat $$f) | empty" >/dev/null 2>&1 || [ $$? -ne 3 ] || { echo "check: $$f does not compile"; exit 1; }; done
 	@for f in share/modules/*.yml; do n=$$(basename $$f .yml); grep -q "^name: $$n$$" $$f || { echo "check: $$f: name differs from file"; exit 1; }; done
@@ -51,7 +53,8 @@ manpage:
 
 stage:
 	@mkdir -p ${P}/sbin ${P}/libexec/sysdiag ${P}/share/sysdiag/modules ${P}/share/sysdiag/views \
-	    ${P}/share/examples/sysdiag ${P}/share/doc/sysdiag ${P}/share/man/man8
+	    ${P}/share/examples/sysdiag ${P}/share/doc/sysdiag ${P}/share/man/man8 \
+	    ${P}/share/bash-completion/completions
 	@sed 's|^VERSION=.*|VERSION="${PKGVERSION} ${PKGCOMMIT}"|' sbin/sysdiag > ${P}/sbin/sysdiag && chmod 0555 ${P}/sbin/sysdiag
 	@install -m 0555 libexec/* ${P}/libexec/sysdiag/
 	@chmod 0444 ${P}/libexec/sysdiag/common ${P}/libexec/sysdiag/*.jq
@@ -60,6 +63,7 @@ stage:
 	@install -m 0444 share/examples/* ${P}/share/examples/sysdiag/
 	@install -m 0444 README.md LICENSE docs/MODULES.md ${P}/share/doc/sysdiag/
 	@install -m 0444 docs/sysdiag.8 ${P}/share/man/man8/
+	@install -m 0444 completion/sysdiag.bash ${P}/share/bash-completion/completions/sysdiag
 
 package: package-clean stage
 	@mkdir -p ${PKGDIR}

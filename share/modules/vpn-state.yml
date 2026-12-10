@@ -1,6 +1,6 @@
 name: vpn-state
 kind: analysis
-description: VPN not connected or no handshake for an hour (without traffic WireGuard does not handshake)
+description: VPN not connected, no handshake at all, or none for max_handshake_s (an hour; without traffic and without keepalive WireGuard does not handshake -- with PersistentKeepalive 25 set the value to 180)
 interval: 1
 after: [vpn-switch]
 expect:
@@ -11,5 +11,7 @@ filter: |
   | finish(
       (if $expect.required and ($d.connected | not) then [{level: "crit", key: "down", text: "VPN is \($d.state)", ref: ".state"}] else [] end)
       + (if $d.connected and ($d.series.handshake_age_s // 0) > $expect.max_handshake_s
-         then [{level: "warn", key: "handshake", text: "last handshake \($d.series.handshake_age_s) s ago", ref: ".peers"}] else [] end);
+         then [{level: "warn", key: "handshake", text: "last handshake \($d.series.handshake_age_s) s ago", ref: ".peers"}] else [] end)
+      + (if $d.connected and ($d.peers | length) > 0 and $d.series.handshake_age_s == null
+         then [{level: "warn", key: "handshake", text: "no handshake yet: the interface is up, no peer has answered", ref: ".peers"}] else [] end);
       {state: $d.state, if: $d.if, handshake_age_s: $d.series.handshake_age_s})

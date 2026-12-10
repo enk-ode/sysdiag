@@ -1,2 +1,4 @@
 pkg/
 pkgstage/
+port/distinfo
+port/work/

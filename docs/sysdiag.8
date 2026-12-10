@@ -9,7 +9,8 @@ report
 .PP
 \f[B]sysdiag setup\f[R] [\f[B]mailto\f[R]=\f[I]address\f[R]]
 [\f[B]mailfrom\f[R]=\f[I]address\f[R]]
-[\f[B]events\f[R]=\f[I]host\f[R]:\f[I]port\f[R] | \f[B]events=none\f[R]]
+[\f[B]events\f[R]=\f[I]socket\f[R] |
+\f[B]events\f[R]=\f[I]host\f[R]:\f[I]port\f[R] | \f[B]events=none\f[R]]
 .PP
 \f[B]sysdiag enable\f[R] \f[I]module\f[R]\&...
 | \f[B]all\f[R]
@@ -20,6 +21,8 @@ report
 \f[B]sysdiag run\f[R] \f[I]module\f[R] | \f[B]all\f[R]
 .PP
 \f[B]sysdiag view\f[R] \f[I]view\f[R]
+.PP
+\f[B]sysdiag complete\f[R] \f[I]word\f[R]\&...
 .PP
 \f[B]sysdiag help\f[R]
 .SH DESCRIPTION
@@ -139,18 +142,25 @@ rebuild the report.
 The module file stays.
 Needs root.
 .TP
-\f[B]setup\f[R] [\f[B]mailto\f[R]=\f[I]address\f[R]] [\f[B]mailfrom\f[R]=\f[I]address\f[R]] [\f[B]events\f[R]=\f[I]host\f[R]:\f[I]port\f[R] | \f[B]events=none\f[R]]
+\f[B]setup\f[R] [\f[B]mailto\f[R]=\f[I]address\f[R]] [\f[B]mailfrom\f[R]=\f[I]address\f[R]] [\f[B]events\f[R]=\f[I]socket\f[R] | \f[B]events\f[R]=\f[I]host\f[R]:\f[I]port\f[R] | \f[B]events=none\f[R]]
 Prepare this host: create the directories for modules, views, the
 database and the spool; write \f[CR]/usr/local/etc/cron.d/sysdiag\f[R]
 from the cron sample, preceded by \f[CR]MAILTO\f[R] and
 \f[CR]MAILFROM\f[R] lines; an address that is not given is taken from
 the cron entry already there; install
 \f[CR]/usr/local/etc/newsyslog.conf.d/sysdiag.conf\f[R].
-\f[B]events\f[R]=\f[I]host\f[R]:\f[I]port\f[R] writes the events file,
+\f[B]events\f[R]=\f[I]socket\f[R] and
+\f[B]events\f[R]=\f[I]host\f[R]:\f[I]port\f[R] write the events file,
 \f[B]events=none\f[R] removes it; without either the file stays as it
 is.
 The cron and newsyslog entries are rewritten on every call.
 Needs root.
+.TP
+\f[B]complete\f[R] \f[I]word\f[R]\&...
+Print what may stand in place of the last \f[I]word\f[R], one a line:
+the commands, the modules, the views, the names of the values of
+\f[B]setup\f[R].
+\f[CR]completion/sysdiag.bash\f[R] asks this at every Tab.
 .TP
 \f[B]version\f[R]
 Print the version.
@@ -216,11 +226,21 @@ A heavy source command runs with \f[CR]nice \-n 19\f[R].
 \f[B]history\f[R]
 \f[CR]slim\f[R] (the default) or \f[CR]full\f[R].
 See \f[I]Report and history\f[R].
+.TP
+\f[B]priority\f[R]
+\f[CR]user.notice\f[R] (the default) or \f[CR]security.info\f[R]: the
+syslog priority of every line the module\(cqs runs write (see
+\f[I]Report and history\f[R] and EVENTS).
+A module whose summary names what only root may read (the claims of a
+boot that failed) takes \f[CR]security.info\f[R]: FreeBSD\(cqs
+syslog.conf keeps that out of \f[CR]/var/log/messages\f[R] (0644) and in
+\f[CR]/var/log/security\f[R] (0600).
 .PP
 A module with a missing required key, an unknown value for
-\f[CR]kind\f[R], \f[CR]cost\f[R] or \f[CR]history\f[R], a name that
-differs from its file or an \f[CR]after\f[R] entry that is not an
-enabled module is invalid and does not run.
+\f[CR]kind\f[R], \f[CR]cost\f[R], \f[CR]history\f[R] or
+\f[CR]priority\f[R], a name that differs from its file or an
+\f[CR]after\f[R] entry that is not an enabled module is invalid and does
+not run.
 .SS A source
 The command runs through \f[CR]sh \-c\f[R] in an empty temporary
 directory, with \f[CR]LC_ALL=C\f[R], \f[CR]TMPDIR\f[R] set to that
@@ -352,8 +372,9 @@ installs.
 .PP
 Every stored run writes a line \f[I]name\f[R] \f[I]status\f[R]
 \f[I]duration\f[R] to syslog with the tag \f[CR]sysdiag\f[R] and the
-priority user.notice; a change of status writes a second line with the
-old status, the new status and the summary or the error message.
+module\(cqs \f[CR]priority\f[R]; a change of status writes a second line
+with the old status, the new status and the summary or the error
+message.
 .SH THE TICK
 \f[B]sysdiag tick\f[R] removes the stamp of every module whose interval
 is greater than 0 and whose stamp is older than the interval less 30
@@ -412,11 +433,20 @@ One line: size and hit rate of the ZFS ARC.
 \f[B]disk\-pool\f[R]
 One line: allocated and total space of the pool \f[CR]zroot\f[R].
 .SH EVENTS
-With an events file, every stored run is also sent to a syslog receiver
-over UDP with logger(1).
-The file holds one line \f[I]host\f[R]\f[CR]:\f[R]\f[I]port\f[R] and is
-written by \f[B]setup events\f[R]=\f[I]host\f[R]:\f[I]port\f[R].
-A run is sent as lines of tab separated fields under two tags:
+With an events file, every stored run is also written to syslog with
+logger(1).
+The file holds one line and is written by \f[B]setup\f[R]: the absolute
+path of a syslog socket of this host (\f[B]events\f[R]=\f[I]socket\f[R],
+\f[CR]/var/run/log\f[R], or the socket a log service keeps for root
+alone); or \f[I]host\f[R]\f[CR]:\f[R]\f[I]port\f[R]
+(\f[B]events\f[R]=\f[I]host\f[R]:\f[I]port\f[R]) for a syslog receiver
+over UDP, which can lose a line when the receiver is not listening.
+The socket is named, never assumed: which socket syslog(3) takes is the
+choice of the system.
+A line the socket or the receiver refuses is reported under the tag
+\f[CR]sysdiag\f[R], and so is an events file that names neither.
+A run is written as lines of tab separated fields, with the module\(cqs
+\f[CR]priority\f[R], under two tags:
 .TP
 \f[B]sysdiag\-run\f[R]
 time, module, kind, status, duration in seconds, summary.
@@ -596,7 +626,8 @@ The views of this host.
 The expect values of this host.
 .TP
 \f[CR]/usr/local/etc/sysdiag/events\f[R]
-Host and port of the syslog receiver for events.
+Where events go: the path of a syslog socket, or host and port of a
+syslog receiver.
 .TP
 \f[CR]/usr/local/etc/cron.d/sysdiag\f[R]
 The tick every minute, \f[CR]periodic security\f[R] at 03:31 into
@@ -697,6 +728,23 @@ sysdiag run all
 sysdiag view mail
 .EE
 .PP
+What the mail view prints on a host where two sources lack their tool
+and two expected services are down (the first line carries the worst
+status, a module that is ok takes no line):
+.IP
+.EX
+sysdiag myhost 2026\-11\-28T16:46:06Z: crit
+
+[error] df: /usr/local/libexec/nagios/check_disk missing
+[error] load: /usr/local/libexec/nagios/check_load missing
+[crit] services\-state: service cron is not running; service syslogd is not running
+    crit down: service cron is not running
+    crit down: service syslogd is not running
+[warn] stale: df: missing\-tool: /usr/local/libexec/nagios/check_disk missing; load: missing\-tool: /usr/local/libexec/nagios/check_load missing
+    warn error: df: missing\-tool: /usr/local/libexec/nagios/check_disk missing
+    warn error: load: missing\-tool: /usr/local/libexec/nagios/check_load missing
+.EE
+.PP
 Values of this host:
 .IP
 .EX
@@ -719,10 +767,10 @@ sysdiag view json | jq \(aq.modules.zpool.result.data.pools\(aq
 sysdiag history disk 5
 .EE
 .PP
-Deliver every run to a syslog receiver, and end that again:
+Write every run to the syslog socket of the host, and end that again:
 .IP
 .EX
-sysdiag setup events=127.0.0.1:5514
+sysdiag setup events=/var/run/log
 sysdiag setup events=none
 .EE
 .SH SEE ALSO

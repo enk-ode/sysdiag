@@ -52,10 +52,12 @@ sysdiag -- system diagnosis: modules measure, analyses judge, one report
   sysdiag view <view>            a view (<view>.jq) over the report (wheel)
   sysdiag history <module> [n]   the last n history lines (wheel)
   sysdiag forget <module>        remove a module from database and stamps (root)
-  sysdiag setup [mailto=<address>] [mailfrom=<address>] [events=<host>:<port>|none]
+  sysdiag setup [mailto=<address>] [mailfrom=<address>] [events=<socket>|<host>:<port>|none]
                                  directories, cron and newsyslog entries of this host,
                                  and where every run is delivered as an event (root);
                                  an address that is not given stays as the cron entry has it
+  sysdiag complete <word>...     what may stand in place of the last word, one a line
+                                 (completion/sysdiag.bash asks this at every Tab)
   sysdiag version
   sysdiag help
 
@@ -80,8 +82,9 @@ Stamps ${SYSDIAG_SPOOL}/jobs/<name>, set by every stored run. The tick runs a mo
   missing, older than its interval, or older than the stamp of a module it names in after. So a module
   with interval 0 runs once at the tick after 'enable' or 'forget', and an analysis runs as often as
   the modules it runs after, whatever its own interval. The Makefile in ${SYSDIAG_SPOOL} is generated.
-Events: with ${SYSDIAG_EVENTS_FILE} (written by 'setup events=<host>:<port>') every stored
-  run goes to the syslog receiver there over UDP, as lines of tab separated fields:
+Events: with ${SYSDIAG_EVENTS_FILE} (written by 'setup events=<socket>' or 'events=<host>:<port>')
+  every stored run goes to the syslog socket of that absolute path (events=/var/run/log) or to
+  the syslog receiver at host:port over UDP, as lines of tab separated fields:
     tag sysdiag-run:      time module kind status duration summary
     tag sysdiag-finding:  time module level key text       (one per finding)
   The receiver puts them where it likes (an rsyslog with a database behind it); the data of
@@ -107,8 +110,13 @@ module_names() {
 	done
 }
 
+# safe_file <path> -- root or the caller owns it and neither group nor
+# others can write it; a link is judged as a link and then as its target
+# (enable links the shipped modules), so a link cannot name a file that
+# somebody else writes
 safe_file() {
-	[ -n "$(find "$1" -maxdepth 0 \( -user root -o -user "$(id -un)" \) ! -perm -g+w ! -perm -o+w -print 2>/dev/null)" ]
+	[ -n "$(find "$1" -maxdepth 0 \( -user root -o -user "$(id -un)" \) ! -perm -g+w ! -perm -o+w -print 2>/dev/null)" ] &&
+	[ -n "$(find -L "$1" -maxdepth 0 \( -user root -o -user "$(id -un)" \) ! -perm -g+w ! -perm -o+w -print 2>/dev/null)" ]
 }
 unsafe() { die "$1 is not owned by root or $(id -un), or is writable by others"; }
 
@@ -165,6 +173,7 @@ validate() {
 	  (if (.interval | type) != "number" then "interval is not a number" else empty end),
 	  (if has("cost") and (.cost | IN("light", "heavy") | not) then "unknown cost: \(.cost)" else empty end),
 	  (if has("history") and (.history | IN("slim", "full") | not) then "unknown history: \(.history)" else empty end),
+	  (if has("priority") and (.priority | IN("user.notice", "security.info") | not) then "unknown priority: \(.priority)" else empty end),
 	  ((.after // [])[] | select(IN($mods[]) | not) | "unknown after: \(.)")
 	] | .[]'
 }
@@ -231,9 +240,15 @@ classify_analysis() {
 
 deliver() {
 	[ -r "$SYSDIAG_EVENTS_FILE" ] || return 0
-	IFS=: read -r ehost eport <"$SYSDIAG_EVENTS_FILE" || return 0
-	[ -n "$ehost" ] && [ -n "$eport" ] || return 0
-	printf '%s' "$1" | jq -r '
+	event=$1 priority=$2
+	target=
+	IFS= read -r target <"$SYSDIAG_EVENTS_FILE" || :
+	case $target in
+	/*) set -- -h "$target" ;;
+	?*:?*) set -- -h "${target%:*}" -P "${target##*:}" ;;
+	*) $LOGTAG "events: $SYSDIAG_EVENTS_FILE names neither a socket nor <host>:<port>, a run is not delivered"; return 0 ;;
+	esac
+	printf '%s' "$event" | jq -r '
 	def flat: tostring | gsub("[\\t\\n\\r]+"; " ");
 	. as $e
 	| (["sysdiag-run", .time, .name, .kind, .status, (.duration | tostring),
@@ -241,7 +256,8 @@ deliver() {
 	  ((.result.findings // [])[]
 	   | ["sysdiag-finding", $e.time, $e.name, .level, ((.key // "") | flat), ((.text // "") | flat)] | join("\t"))' \
 	| while IFS= read -r line; do
-		logger -h "$ehost" -P "$eport" -t "${line%%	*}" -p user.notice -- "${line#*	}" || true
+		refused=$(logger "$@" -t "${line%%	*}" -p "$priority" -- "${line#*	}" 2>&1) || true
+		[ -z "$refused" ] || $LOGTAG "events: a line under ${line%%	*} is not delivered to $target: $refused"
 	done
 }
 
@@ -259,8 +275,8 @@ run_module() {
 	[ -n "$mod" ] || mod=$(module_json "$name")
 	errs=$(printf '%s' "$mod" | validate "$name" "$(printf '%s' "$mods" | jq -c 'map(.name)')")
 	[ -z "$errs" ] || die "module $name invalid: $(printf '%s' "$errs" | tr '\n' ';')"
-	IFS='	' read -r kind tmo cost hist expect <<-EOT
-	$(printf '%s' "$mod" | jq -r '[.kind, (.timeout // 60), (.cost // "light"), (.history // "slim"), (.expect // {} | tojson)] | @tsv')
+	IFS='	' read -r kind tmo cost hist priority expect <<-EOT
+	$(printf '%s' "$mod" | jq -r '[.kind, (.timeout // 60), (.cost // "light"), (.history // "slim"), (.priority // "user.notice"), (.expect // {} | tojson)] | @tsv')
 	EOT
 	tmp=$(mktemp -d "$SYSDIAG_SPOOL/tmp/$name.XXXXXX")
 	trap 'rm -rf "$tmp"' EXIT
@@ -321,9 +337,9 @@ run_module() {
 	fi
 	chmod 640 "$MODULES/$name.json" "$HISTORY/$name.ndjson"
 	touch "$JOBS/$name"
-	$LOGTAG "$name $status ${dur}s"
-	[ "$status" = "$prev" ] || $LOGTAG "$name $prev -> $status: $(printf '%s' "$env" | jq -r '.result.summary // .error.message')"
-	deliver "$env"
+	logger -t sysdiag -p "$priority" -- "$name $status ${dur}s"
+	[ "$status" = "$prev" ] || logger -t sysdiag -p "$priority" -- "$name $prev -> $status: $(printf '%s' "$env" | jq -r '.result.summary // .error.message')"
+	deliver "$env" "$priority"
 	write_report
 }
 
@@ -486,9 +502,10 @@ setup() {
 		mailto=?*) mailto=${kv#*=} ;;
 		mailfrom=?*) mailfrom=${kv#*=} ;;
 		events=none) events=none ;;
-		events=?*:*[!0-9]*|events=*:) die "setup: events=<host>:<port>, the port a number" ;;
+		events=/?*) events=${kv#*=} ;;
+		events=?*:*[!0-9]*|events=*:) die "setup: events=<socket> with an absolute path, or events=<host>:<port> with the port a number" ;;
 		events=?*:?*) events=${kv#*=} ;;
-		*) die "setup [mailto=<address>] [mailfrom=<address>] [events=<host>:<port>|none]" ;;
+		*) die "setup [mailto=<address>] [mailfrom=<address>] [events=<socket>|<host>:<port>|none]" ;;
 		esac
 	done
 	for f in cron.d.sample newsyslog.conf.sample; do
@@ -518,10 +535,50 @@ setup() {
 		printf '%s\n' "$events" >"$SYSDIAG_EVENTS_FILE.new"
 		chmod 644 "$SYSDIAG_EVENTS_FILE.new"
 		mv -f "$SYSDIAG_EVENTS_FILE.new" "$SYSDIAG_EVENTS_FILE"
-		echo "setup: $SYSDIAG_EVENTS_FILE (every run to the syslog receiver at $events)"
+		if [ "${events#/}" != "$events" ]; then
+			[ -S "$events" ] || echo "setup: $events is no socket now"
+			echo "setup: $SYSDIAG_EVENTS_FILE (every run to the syslog socket $events)"
+		else
+			echo "setup: $SYSDIAG_EVENTS_FILE (every run to the syslog receiver at $events)"
+		fi
 	fi
 	echo "setup: $SYSDIAG_DB $SYSDIAG_SPOOL"
 	echo "setup: next 'sysdiag available', 'sysdiag enable <module>...', 'sysdiag run all'"
+}
+
+shipped_names() {
+	for f in "$SYSDIAG_SHARE"/modules/*.yml; do
+		[ -e "$f" ] || continue
+		basename "$f" .yml
+	done
+}
+
+view_names() {
+	for f in "$SYSDIAG_VIEW_DIR"/*.jq "$SYSDIAG_SHARE"/views/*.jq; do
+		[ -e "$f" ] || continue
+		basename "$f" .jq
+	done | sort -u
+}
+
+complete() {
+	[ $# -ge 1 ] || set -- ""
+	if [ $# -eq 1 ]; then
+		candidates="list available enable disable expect describe check run tick view history forget setup version help"
+	else
+		case $1 in
+		enable) candidates="$(shipped_names) all" ;;
+		disable) candidates=$(module_names) ;;
+		run) [ $# -eq 2 ] && candidates="$(module_names) all" || candidates= ;;
+		expect|describe|check|history|forget) [ $# -eq 2 ] && candidates=$(module_names) || candidates= ;;
+		view) [ $# -eq 2 ] && candidates=$(view_names) || candidates= ;;
+		setup) candidates="mailto= mailfrom= events=" ;;
+		*) candidates= ;;
+		esac
+	fi
+	for last; do :; done
+	for c in $candidates; do
+		case $c in "$last"*) printf '%s\n' "$c" ;; esac
+	done
 }
 
 cmd=${1:-help}
@@ -529,6 +586,7 @@ cmd=${1:-help}
 case $cmd in
 help|-h|--help) help ;;
 version) echo "sysdiag $VERSION" ;;
+complete) complete "$@" ;;
 list) list ;;
 available) available ;;
 enable) [ $# -ge 1 ] || die "enable <module>...|all"; enable "$@" ;;

@@ -1,0 +1,5 @@
+Modular health checks for one machine.
+
+sysdiag runs modules from cron: sources measure, analyses judge, the result is one JSON report with a history per module, read through jq views (mail, conky). A module is a YAML file; the values of a host never go into it.
+
+WWW: https://github.com/enk-ode/sysdiag

@@ -1,6 +1,7 @@
 name: elvboot-state
 kind: analysis
 description: Failed claims or a broken chain in the latest boot, a standing freeze mark, missing witnesses
+priority: security.info
 interval: 15
 after: [elvboot]
 filter: |
